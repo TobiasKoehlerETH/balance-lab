@@ -1,33 +1,31 @@
 import * as THREE from 'three'
 
-const TRAIL_MAX = 512
-const TRAIL_POINT_SIZE = 4   // screen pixels (sizeAttenuation: false)
+const TRAIL_MAX = 64                // lifetime / interval, with headroom
+const TRAIL_POINT_SIZE = 4          // screen pixels (sizeAttenuation: false)
 const TRAIL_SAMPLE_INTERVAL = 0.04  // seconds between samples
 const TRAIL_LIFETIME = 1.8          // seconds before a point fades out
-const TRAIL_SKIP_RECENT = 0         // no gap — trail reaches the ball
-
-interface TrailPoint {
-  x: number
-  z: number
-  y: number
-  born: number  // elapsed time when born
-}
 
 export class Trail {
   readonly object: THREE.Points
-  private points: TrailPoint[] = []
-  private positions: Float32Array
-  private colors: Float32Array
-  private geometry: THREE.BufferGeometry
-  private lastSampleTime = 0
+  // Ring buffer of samples: no array churn per frame
+  private readonly xs = new Float32Array(TRAIL_MAX)
+  private readonly zs = new Float32Array(TRAIL_MAX)
+  private readonly born = new Float32Array(TRAIL_MAX)
+  private head = 0
+  private count = 0
+  private readonly positions: Float32Array
+  private readonly colors: Float32Array
+  private readonly geometry: THREE.BufferGeometry
+  private lastSampleTime = -Infinity
 
   constructor() {
     this.positions = new Float32Array(TRAIL_MAX * 3)
     this.colors = new Float32Array(TRAIL_MAX * 3)
 
     this.geometry = new THREE.BufferGeometry()
-    this.geometry.setAttribute('position', new THREE.BufferAttribute(this.positions, 3))
-    this.geometry.setAttribute('color', new THREE.BufferAttribute(this.colors, 3))
+    this.geometry.setAttribute('position', new THREE.BufferAttribute(this.positions, 3).setUsage(THREE.DynamicDrawUsage))
+    this.geometry.setAttribute('color', new THREE.BufferAttribute(this.colors, 3).setUsage(THREE.DynamicDrawUsage))
+    this.geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 10)
     this.geometry.setDrawRange(0, 0)
 
     const material = new THREE.PointsMaterial({
@@ -44,45 +42,46 @@ export class Trail {
     this.object.renderOrder = 1
   }
 
-  sample(x: number, z: number, platformY: number, elapsed: number): void {
+  sample(x: number, z: number, elapsed: number): void {
     if (elapsed - this.lastSampleTime < TRAIL_SAMPLE_INTERVAL) return
     this.lastSampleTime = elapsed
 
-    this.points.push({ x, z, y: platformY, born: elapsed })
-    if (this.points.length > TRAIL_MAX) this.points.shift()
+    this.xs[this.head] = x
+    this.zs[this.head] = z
+    this.born[this.head] = elapsed
+    this.head = (this.head + 1) % TRAIL_MAX
+    this.count = Math.min(TRAIL_MAX, this.count + 1)
   }
 
   clear(): void {
-    this.points = []
-    this.lastSampleTime = 0
+    this.count = 0
+    this.lastSampleTime = -Infinity
     this.geometry.setDrawRange(0, 0)
-    this.geometry.attributes.position.needsUpdate = true
   }
 
   update(elapsed: number): void {
-    // Cull expired points
-    this.points = this.points.filter((p) => elapsed - p.born < TRAIL_LIFETIME)
+    if (this.count === 0) return
 
-    const count = this.points.length
-    for (let i = 0; i < count; i++) {
-      const p = this.points[i]
-      const age = elapsed - p.born
-      const alpha = Math.max(0, 1 - age / TRAIL_LIFETIME)
+    // Walk from oldest to newest, dropping expired samples off the tail
+    let drawn = 0
+    const start = (this.head - this.count + TRAIL_MAX) % TRAIL_MAX
+    for (let n = 0; n < this.count; n++) {
+      const i = (start + n) % TRAIL_MAX
+      const age = elapsed - this.born[i]
+      if (age >= TRAIL_LIFETIME) continue
       // HDR value so ACES tonemapping renders bright white
-      const brightness = alpha * 2.5
-
-      this.positions[i * 3 + 0] = p.x
-      this.positions[i * 3 + 1] = p.y
-      this.positions[i * 3 + 2] = p.z
-
-      this.colors[i * 3 + 0] = brightness
-      this.colors[i * 3 + 1] = brightness
-      this.colors[i * 3 + 2] = brightness
+      const brightness = (1 - age / TRAIL_LIFETIME) * 2.5
+      const k = drawn * 3
+      this.positions[k] = this.xs[i]
+      this.positions[k + 1] = 0
+      this.positions[k + 2] = this.zs[i]
+      this.colors[k] = this.colors[k + 1] = this.colors[k + 2] = brightness
+      drawn++
     }
+    this.count = drawn === 0 ? 0 : this.count
 
     this.geometry.attributes.position.needsUpdate = true
     this.geometry.attributes.color.needsUpdate = true
-    // Skip the most recent points so the trail starts behind the sphere
-    this.geometry.setDrawRange(0, Math.max(0, count - TRAIL_SKIP_RECENT))
+    this.geometry.setDrawRange(0, drawn)
   }
 }

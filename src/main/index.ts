@@ -18,7 +18,10 @@ function createWindow(): BrowserWindow {
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,
-      sandbox: false
+      sandbox: false,
+      // Game sound effects should play without a click first
+      autoplayPolicy: 'no-user-gesture-required',
+      spellcheck: false
     }
   })
 
