@@ -1,21 +1,19 @@
 import React from 'react'
 
 interface Props {
-  roll: number
-  pitch: number
+  /** Filled in directly by the frame loop to avoid re-rendering the bar every frame */
+  rollRef: React.RefObject<HTMLSpanElement>
+  pitchRef: React.RefObject<HTMLSpanElement>
   connected: boolean
   rollingSpeed: number
+  muted: boolean
   onRollingSpeedChange: (speed: number) => void
+  onToggleMute: () => void
   onTare: () => void
   onConnect: () => void
   onMinimize: () => void
   onMaximize: () => void
   onClose: () => void
-}
-
-function fmt(deg: number): string {
-  const sign = deg >= 0 ? '+' : ''
-  return `${sign}${deg.toFixed(1)}°`
 }
 
 function SignalIcon({ connected }: { connected: boolean }) {
@@ -59,17 +57,28 @@ function ConnectIcon() {
   )
 }
 
-export default function TopBar({ roll, pitch, connected, rollingSpeed, onRollingSpeedChange, onTare, onConnect, onMinimize, onMaximize, onClose }: Props) {
+function SoundIcon({ muted }: { muted: boolean }) {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M3 6h2.5L9 3v10L5.5 10H3z" />
+      {muted
+        ? <><line x1="11" y1="6" x2="14" y2="10" /><line x1="14" y1="6" x2="11" y2="10" /></>
+        : <path d="M11 5.5a3.5 3.5 0 0 1 0 5" />}
+    </svg>
+  )
+}
+
+export default function TopBar({ rollRef, pitchRef, connected, rollingSpeed, muted, onRollingSpeedChange, onToggleMute, onTare, onConnect, onMinimize, onMaximize, onClose }: Props) {
   return (
     <div className="top-bar">
       {/* Left cluster: status + controls */}
       <span className="angle-value" title="Roll">
         <span className="angle-label">R</span>
-        {fmt(roll)}
+        <span ref={rollRef}>+0.0°</span>
       </span>
       <span className="angle-value" title="Pitch">
         <span className="angle-label">P</span>
-        {fmt(pitch)}
+        <span ref={pitchRef}>+0.0°</span>
       </span>
 
       <div className="top-bar-divider" />
@@ -88,6 +97,10 @@ export default function TopBar({ roll, pitch, connected, rollingSpeed, onRolling
         <TareIcon />
       </button>
 
+      <button className="tare-btn" onClick={onToggleMute} title={muted ? 'Unmute (M)' : 'Mute (M)'}>
+        <SoundIcon muted={muted} />
+      </button>
+
       <div className="top-bar-spacer" />
 
       <div className="speed-control" title="Tune the sphere’s rolling speed. Lower is easier; higher is harder.">
@@ -102,6 +115,8 @@ export default function TopBar({ roll, pitch, connected, rollingSpeed, onRolling
           style={{ '--range-progress': `${((rollingSpeed - 0.25) / 1.75) * 100}%` } as React.CSSProperties}
           aria-valuetext={`${rollingSpeed.toFixed(2)} times normal speed`}
           onChange={(event) => onRollingSpeedChange(event.currentTarget.valueAsNumber)}
+          // Give the arrow keys back to the game after a mouse drag
+          onPointerUp={(event) => event.currentTarget.blur()}
         />
         <output htmlFor="rolling-speed">{rollingSpeed.toFixed(2)}×</output>
       </div>

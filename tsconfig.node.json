@@ -15,6 +15,7 @@
     "src/main/**/*",
     "src/preload/**/*",
     "src/renderer/src/simulation/physics.ts",
+    "src/renderer/src/game/**/*",
     "electron.vite.config.*",
     "tests/**/*"
   ]
