@@ -48,6 +48,7 @@
     },
     "files": [
       "out/**/*",
+      "!out/**/*.tsbuildinfo",
       "package.json",
       "!node_modules/**/{*.md,*.d.ts,*.map,test,tests,docs,example,examples}"
     ],
@@ -61,10 +62,7 @@
     "win": {
       "target": "portable",
       "signAndEditExecutable": false,
-      "artifactName": "${productName}-${version}-portable.${ext}",
-      "files": [
-        "!node_modules/@serialport/bindings-cpp/prebuilds/!(win32-x64)/**"
-      ]
+      "artifactName": "${productName}-${version}-portable.${ext}"
     },
     "mac": {
       "target": "dmg"
