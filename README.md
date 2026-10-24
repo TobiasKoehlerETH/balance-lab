@@ -42,8 +42,7 @@ Run `npm run dist:win` to build `dist/windows/Balance Lab-1.0.0-portable.exe`.
 Double-click the executable to launch the game; no installation is needed.
 
 The package is trimmed for size: English locale only, maximum compression,
-`three` bundled by Vite instead of shipped in `node_modules`, Windows-only serial
-prebuilds, and the WebGPU-only DirectX shader compiler removed after packing
+`three` bundled by Vite instead of shipped in `node_modules`, and the WebGPU-only DirectX shader compiler removed after packing
 (`scripts/after-pack.cjs`; the game renders with WebGL).
 
 ## How to play
