@@ -1,6 +1,6 @@
 import * as THREE from 'three'
 
-const MAX_PARTICLES = 768
+const MAX_PARTICLES = 1536
 
 /**
  * One pooled, additive point cloud for every effect (sparks, dust, wind streaks,

@@ -47,23 +47,38 @@ The package is trimmed for size: English locale only, maximum compression,
 
 ## How to play
 
-Keep the sphere on the platform as long as you can. Tilt the board with the
-sensor, or without one using the **mouse** (offset from the centre = tilt) or the
-**arrow keys / WASD**. With no input for 10 s the game plays itself as a demo.
+Collect as many coins as you can without losing the sphere. Tilt the board
+with the sensor, or without one using the **arrow keys / WASD**. The mouse does
+not tilt the board. With no input for 10 s the game plays itself as a demo.
 
-- **Orbs** — roll over the gold orb for points. Grab them back-to-back for a combo (up to ×9).
-- **Too still?** — a ball that sits still fills the *TOO STILL* meter; when it is
-  full, a meteor is dropped on it. The impact blasts the ball away and the rock
+The screen stays nearly text-free: the coin count at the top, a thin stillness
+bar under it, and the best runs top left. Hazards announce themselves on the
+board, not in words.
+
+- **Coins** — gold coins arrive on the board and must be collected before the
+  ring around them runs out (6 s on level 1, then 4.3 s down to 2.5 s). A missed
+  coin ends the round. Coins are **dropped** from the sky, **tossed** in from
+  beyond the edge, or **rolled** in across the deck, unlocked level by level.
+- **Gold rush** — from level 4, a burst of silver bonus coins. Missing those
+  costs nothing.
+- **Too still?** — a ball that sits still fills the stillness bar; when it is
+  full, a meteor streaks in on it. The impact blasts the ball away and the rock
   stays on the board as an obstacle for a few seconds. Keep moving.
-- **Levels** — every 15 s the game gets harder and adds a hazard:
-  1. Orbs and the stillness meteor
+- **Levels** — every 13 s the game gets harder and adds a hazard:
+  1. Coins and the stillness meteor
   2. **Wind** — gusts, telegraphed by an arrow on the deck
-  3. **Ice** — slippery patches where the ball slides instead of rolls
-  4. **Crumble** — edges glow red, then break off and shrink the platform
+  3. **Crumble** — edges glow red, then break off and shrink the platform
+  4. **Ice** — slippery patches where the ball slides instead of rolls
   5. **Meteor shower** — meteors fall whether you are still or not
-  6+. Everything faster, stronger and more often
-- **Score** — 10 points per second × level, plus orbs (25 × combo × level). The
-  top three runs are kept between sessions.
+  6. **Rockets** — a crosshair hunts the ball, then locks; move before it
+     lands. Each blast kicks the ball and punches a hole through the plate,
+     and the ball falls through any hole it rolls into
+  7. **Twin coins** — two coins out at once, each with its own timer
+  8. **Black holes** — they pull the ball in; touch the core and it is gone
+  9. **Sweeper** — a laser arm sweeps the board; hide in the green hub or ride it
+  10+. Everything faster, stronger and more often
+- **Score** — the number of coins collected, nothing else. The top three runs
+  are kept between sessions.
 
 Use **Difficulty** in the top bar to adjust the sphere from **0.25×** (easy) to
 **2.00×** (hard). **1.00×** is the default. **M** toggles sound.
@@ -72,7 +87,7 @@ Use **Difficulty** in the top bar to adjust the sphere from **0.25×** (easy) to
 
 `tests/game.test.ts` runs the game headless against a simulated player with a
 human-like reaction delay and hand tremor. It checks that a good player survives
-for a while but can never last forever, and prints the survival times:
+for a while but can never last forever:
 
 ```bash
 npx vitest run tests/game.test.ts -t playtest

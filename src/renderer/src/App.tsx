@@ -6,39 +6,26 @@ import TopBar from './components/TopBar'
 
 const RAD_TO_DEG = 180 / Math.PI
 const MAX_SCORES = 3
-const SCORES_KEY = 'balance-lab.highscores.v2'
+// v3: the score is the number of coins collected
+const SCORES_KEY = 'balance-lab.highscores.v3'
 const MUTED_KEY = 'balance-lab.muted'
 const ANGLE_REFRESH_MS = 100
 
-const FALL_MESSAGES = [
-  'Gravity: 1, You: 0',
-  'Skill issue.',
-  'The ball has left the chat.',
-  'Newton would be disappointed.',
-  'Catastrophic failure.',
-  'The floor was lava.',
-  'Gone.',
-  'Edge: 1, Ball: 0',
-  'Rip.',
-  'The ball has achieved freedom.',
-  'That escalated quickly.',
-  'Oops.',
-  'Loading next excuse…',
-  'Perfectly balanced.',
-  'The platform misses you already.',
-  'See you on the flip side.',
-]
-
 const STATUS_TEXT: Record<ControlMode, string> = {
   sensor: '',
-  manual: 'Mouse or arrow keys to tilt · M to mute',
-  autopilot: 'Demo · move the mouse or press an arrow key to play',
+  manual: '',
+  autopilot: '← ↑ → ↓'
 }
 
 interface HighScore {
-  score: number
+  coins: number
   seconds: number
   level: number
+}
+
+/** More coins wins; on a tie, the faster run. */
+function byCoins(a: HighScore, b: HighScore): number {
+  return b.coins - a.coins || a.seconds - b.seconds
 }
 
 function loadScores(): HighScore[] {
@@ -76,8 +63,8 @@ export default function App() {
 
   // HUD elements are written straight from the frame loop — no React render per frame
   const hudRef = useRef<HTMLDivElement>(null)
-  const scoreRef = useRef<HTMLDivElement>(null)
-  const metaRef = useRef<HTMLDivElement>(null)
+  const coinsRef = useRef<HTMLSpanElement>(null)
+  const coinIconRef = useRef<HTMLSpanElement>(null)
   const calmRef = useRef<HTMLDivElement>(null)
   const calmFillRef = useRef<HTMLDivElement>(null)
   const statusRef = useRef<HTMLDivElement>(null)
@@ -89,8 +76,6 @@ export default function App() {
   const [muted, setMuted] = useState(loadMuted)
   const [highScores, setHighScores] = useState<HighScore[]>(loadScores)
   const [newScoreIndex, setNewScoreIndex] = useState<number | null>(null)
-  const [fallMessage, setFallMessage] = useState<{ text: string; id: number } | null>(null)
-  const [banner, setBanner] = useState<{ title: string; subtitle: string; id: number } | null>(null)
   const [popup, setPopup] = useState<{ text: string; id: number } | null>(null)
   const idRef = useRef(0)
   const highScoresRef = useRef<HighScore[]>(highScores)
@@ -102,7 +87,7 @@ export default function App() {
     const timers: ReturnType<typeof setTimeout>[] = []
     const later = (fn: () => void, ms: number): void => { timers.push(setTimeout(fn, ms)) }
     let lastAngles = 0
-    let lastScore = -1
+    let lastCoins = -1
     let lastPhase = ''
     let lastCalmClass = ''
 
@@ -116,15 +101,19 @@ export default function App() {
         }
         setText(rollRef.current, fmt(hud.rollRad))
         setText(pitchRef.current, fmt(hud.pitchRad))
-        setText(metaRef.current,
-          `LV ${hud.level} · ${hud.seconds.toFixed(1)}s${hud.combo > 0 ? ` · ×${hud.combo}` : ''}`)
         setText(statusRef.current, STATUS_TEXT[hud.mode])
       }
 
-      const score = Math.floor(hud.score)
-      if (score !== lastScore) {
-        lastScore = score
-        setText(scoreRef.current, score.toLocaleString('en-US'))
+      if (hud.coins !== lastCoins) {
+        // Bump the coin icon on every pickup
+        if (hud.coins > lastCoins && lastCoins >= 0 && coinIconRef.current) {
+          const el = coinIconRef.current
+          el.classList.remove('hud-coin-icon--bump')
+          void el.offsetWidth
+          el.classList.add('hud-coin-icon--bump')
+        }
+        lastCoins = hud.coins
+        setText(coinsRef.current, String(hud.coins))
       }
 
       if (hud.phase !== lastPhase) {
@@ -147,41 +136,28 @@ export default function App() {
     sm.onEvent = (e: GameEvent, mode: ControlMode) => {
       switch (e.type) {
         case 'roundStart':
-          setFallMessage(null)
           setNewScoreIndex(null)
           break
 
-        case 'levelUp':
+        case 'coin':
           idRef.current += 1
-          setBanner({ title: e.title, subtitle: e.subtitle, id: idRef.current })
-          later(() => setBanner((b) => (b && b.title === e.title ? null : b)), 2200)
-          break
-
-        case 'orb':
-          idRef.current += 1
-          setPopup({ text: `+${e.points.toLocaleString('en-US')}${e.combo > 1 ? `  ×${e.combo}` : ''}`, id: idRef.current })
+          setPopup({ text: '+1', id: idRef.current })
           break
 
         case 'roundEnd': {
-          setBanner(null)
-          if (mode === 'autopilot' || e.score <= 0) {
-            setFallMessage({ text: FALL_MESSAGES[Math.floor(Math.random() * FALL_MESSAGES.length)], id: ++idRef.current })
-            break
-          }
-          const entry: HighScore = { score: e.score, seconds: e.seconds, level: e.level }
+          if (mode === 'autopilot' || e.coins <= 0) break
+          const entry: HighScore = { coins: e.coins, seconds: e.seconds, level: e.level }
           const prev = highScoresRef.current
-          const next = [...prev, entry].sort((a, b) => b.score - a.score).slice(0, MAX_SCORES)
+          const next = [...prev, entry].sort(byCoins).slice(0, MAX_SCORES)
           const idx = next.indexOf(entry)
           highScoresRef.current = next
           setHighScores(next)
           saveScores(next)
 
           if (idx !== -1) {
-            // High score — show congrats banner only, no funny message
+            // New top-3 run: the leaderboard row celebrates, no text
             setNewScoreIndex(idx)
             later(() => setNewScoreIndex(null), 4000)
-          } else {
-            setFallMessage({ text: FALL_MESSAGES[Math.floor(Math.random() * FALL_MESSAGES.length)], id: ++idRef.current })
           }
           break
         }
@@ -256,64 +232,40 @@ export default function App() {
       />
       <div ref={containerRef} className="scene-container" />
 
-      {/* Score, level and the stillness meter — updated directly by the frame loop */}
-      <div ref={hudRef} className="hud hud--hidden">
-        <div ref={scoreRef} className="hud-score">0</div>
-        <div ref={metaRef} className="hud-meta" />
-        <div ref={calmRef} className="calm">
-          <div className="calm-label">TOO STILL</div>
-          <div className="calm-track"><div ref={calmFillRef} className="calm-fill" /></div>
+      {/* Coin count and stillness meter only: no other text over the game */}
+      <div className="top-stack">
+        <div ref={hudRef} className="hud hud--hidden">
+          <div className="hud-score">
+            <span ref={coinIconRef} className="hud-coin-icon" />
+            <span ref={coinsRef}>0</span>
+            {popup && <span key={popup.id} className="score-popup">{popup.text}</span>}
+          </div>
+          <div ref={calmRef} className="calm">
+            <div className="calm-track"><div ref={calmFillRef} className="calm-fill" /></div>
+          </div>
         </div>
       </div>
 
-      {popup && <div key={popup.id} className="score-popup">{popup.text}</div>}
-
-      {banner && (
-        <div key={banner.id} className="level-banner">
-          <div className="level-banner-title">{banner.title}</div>
-          <div className="level-banner-sub">{banner.subtitle}</div>
-        </div>
-      )}
-
-      {/* Congratulations banner for top-3 entries — replaces the funny message */}
-      {newScoreIndex !== null && (
-        <div key={`congrats-${newScoreIndex}`} className="congrats-banner">
-          <div className="congrats-ring" />
-          <div className="congrats-ring congrats-ring--delay" />
-          <div className="congrats-main">
-            {newScoreIndex === 0 ? 'NEW BEST!' : newScoreIndex === 1 ? 'TOP 2!' : 'TOP 3!'}
-          </div>
-          <div className="congrats-sub">
-            {newScoreIndex === 0 ? 'Outstanding.' : newScoreIndex === 1 ? 'Almost perfect.' : 'Podium finish.'}
-          </div>
-        </div>
-      )}
-
-      {/* Funny fall message — only when not a high score */}
-      {fallMessage && newScoreIndex === null && (
-        <div key={fallMessage.id} className="fall-message">{fallMessage.text}</div>
-      )}
-
-      {/* High-score leaderboard */}
-      {highScores.length > 0 && (
-        <div className="leaderboard">
-          <div className="leaderboard-title">BEST</div>
-          {highScores.map((s, i) => (
+      {/* Coin leaderboard, always shown top left; empty slots until runs fill them */}
+      <div className="leaderboard">
+        {Array.from({ length: MAX_SCORES }, (_, i) => {
+          const s = highScores[i]
+          return (
             <div
               key={i}
               className={[
                 'leaderboard-row',
-                i === 0 ? 'leaderboard-row--gold' : '',
+                s && i === 0 ? 'leaderboard-row--gold' : '',
+                s ? '' : 'leaderboard-row--empty',
                 i === newScoreIndex ? 'leaderboard-row--new' : '',
               ].filter(Boolean).join(' ')}
             >
               <span className="leaderboard-rank">#{i + 1}</span>
-              <span className="leaderboard-score">{s.score.toLocaleString('en-US')}</span>
-              <span className="leaderboard-detail">LV {s.level} · {s.seconds.toFixed(1)}s</span>
+              <span className="leaderboard-score"><span className="leaderboard-coin" />{s ? s.coins : '–'}</span>
             </div>
-          ))}
-        </div>
-      )}
+          )
+        })}
+      </div>
 
       <div ref={statusRef} className="status-line" />
     </div>
