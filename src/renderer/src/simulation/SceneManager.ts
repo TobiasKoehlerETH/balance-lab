@@ -5,9 +5,12 @@ import { Overlay } from './overlay'
 import { Sfx } from './audio'
 import { TiltInput, ControlMode } from './input'
 import { createBallMaterial, createEnvironment, createMeteorMaterial } from './sphere-material'
+import { CoinViews } from './coin-view'
+import { HazardViews } from './hazard-view'
+import { RocketViews } from './rocket-view'
 import {
-  Game, GameEvent, Bounds, Side, Phase,
-  BALL_RADIUS, METEOR_RADIUS, ORB_RADIUS, FALL_MARGIN, PLATFORM_HALF,
+  Game, GameEvent, Bounds, Side, Phase, Pit,
+  BALL_RADIUS, METEOR_RADIUS, FALL_MARGIN, PLATFORM_HALF, PIT_OPEN, BLAST_RADIUS,
   DROP_DURATION, SINK_DURATION, ICE_FADE, ICE_LIFE, CRUMBLE_WARN, METEOR_LIFE, GUST_WARN, GUST_BLOW
 } from '../game/Game'
 import { Bot } from '../game/bot'
@@ -19,8 +22,13 @@ const METEOR_Y = DECK_TOP + METEOR_RADIUS
 
 const DROP_HEIGHT    = 5.0   // units above SPHERE_Y the ball starts dropping from
 const FALL_GRAVITY   = 12.0  // local-Y acceleration during fall-off animation
-const METEOR_DROP    = 5.0   // meteor starts this high above the deck
-const METEOR_FALL_TIME = 0.4 // last part of the warning: the meteor is visible and falling
+const METEOR_DROP    = 5.0   // meteor starts this far up its entry line
+const METEOR_FALL_TIME = 0.6 // last part of the warning: the meteor is visible and falling
+/** Meteors streak in on a slant from the back left, not straight down */
+const METEOR_SLANT = new THREE.Vector3(-0.55, 1, -0.4).normalize()
+/** Screen pixels kept free above the 3D view for the coin count, so no text lies over the platform */
+const TOP_INSET = 112
+const BASE_FOV = 42
 const AUTOPILOT_IDLE_MS = 10_000
 const MAX_PIXEL_RATIO = 1.5
 const MIN_PIXEL_RATIO = 0.6
@@ -32,15 +40,25 @@ const DUST = new THREE.Color(0.35, 0.33, 0.32)
 const GOLD = new THREE.Color(2.4, 1.7, 0.4)
 const WIND = new THREE.Color(0.45, 0.65, 1.0)
 const ICE_DUST = new THREE.Color(0.5, 0.9, 1.2)
+const SILVER = new THREE.Color(1.2, 1.4, 1.8)
+const VOID = new THREE.Color(0.6, 0.2, 1.2)
+const FIRE = new THREE.Color(2.6, 1.0, 0.25)
+const SMOKE = new THREE.Color(0.3, 0.28, 0.28)
+const BLAST_RING = new THREE.Color(2.4, 0.9, 0.3)
+const WHITE_HOT = new THREE.Color(2.5, 2.3, 2.0)
+const CONFETTI = [
+  new THREE.Color(2.4, 1.7, 0.4), new THREE.Color(2.2, 0.4, 1.2), new THREE.Color(0.4, 1.6, 2.4),
+  new THREE.Color(0.6, 2.2, 0.6), new THREE.Color(2.4, 0.9, 0.3)
+]
+const REFLECTION_SIZE = 128
 
 export interface HudSnapshot {
   phase: Phase
-  score: number
   seconds: number
   level: number
-  combo: number
   /** 0..1 stillness meter */
   calm: number
+  coins: number
   meteorIncoming: boolean
   gust: 'warn' | 'blow' | null
   mode: ControlMode
@@ -54,6 +72,8 @@ interface MeteorView {
   shadow: THREE.Mesh
   ring: THREE.Mesh
   disc: THREE.Mesh
+  glow: THREE.Sprite
+  glowMat: THREE.SpriteMaterial
   warnMaterial: THREE.MeshBasicMaterial
   quat: THREE.Quaternion
   lastX: number
@@ -89,6 +109,47 @@ function radialTexture(): THREE.CanvasTexture {
   return new THREE.CanvasTexture(c)
 }
 
+/** Lumpy rock: an icosphere pushed in and out by smooth noise of its own position. */
+function meteorGeometry(): THREE.BufferGeometry {
+  const geo = new THREE.IcosahedronGeometry(METEOR_RADIUS, 2)
+  const pos = geo.attributes.position as THREE.BufferAttribute
+  const v = new THREE.Vector3()
+  for (let i = 0; i < pos.count; i++) {
+    v.fromBufferAttribute(pos, i)
+    const n = v.clone().normalize()
+    // Same position, same bump: shared corners of the unindexed faces stay welded
+    const bump = 0.16 * Math.sin(n.x * 4.1 + 1.3) * Math.sin(n.y * 3.7 + 0.4) * Math.sin(n.z * 4.6 + 2.1)
+      + 0.07 * Math.sin(n.x * 11 + n.y * 7) * Math.cos(n.z * 9 - n.x * 5)
+    v.multiplyScalar(1 + bump)
+    pos.setXYZ(i, v.x, v.y, v.z)
+  }
+  geo.computeVertexNormals()
+  return geo
+}
+
+/** Plate with round holes cut where rockets blew through it. */
+function deckGeometry(b: Bounds, pits: Pit[]): THREE.BufferGeometry {
+  // Shape lives in XY with y = -z, extruded upward after the rotation below
+  const shape = new THREE.Shape()
+  shape.moveTo(b.minX, -b.maxZ)
+  shape.lineTo(b.maxX, -b.maxZ)
+  shape.lineTo(b.maxX, -b.minZ)
+  shape.lineTo(b.minX, -b.minZ)
+  shape.closePath()
+  for (const p of pits) {
+    const open = Math.min(1, p.age / PIT_OPEN)
+    const r = p.r * (1 - (1 - open) * (1 - open))
+    if (r < 0.01) continue
+    const hole = new THREE.Path()
+    hole.absarc(p.x, -p.z, r, 0, Math.PI * 2, true)
+    shape.holes.push(hole)
+  }
+  const geo = new THREE.ExtrudeGeometry(shape, { depth: PLATFORM_H, bevelEnabled: false, curveSegments: 32 })
+  geo.rotateX(-Math.PI / 2)
+  geo.translate(0, -PLATFORM_H / 2, 0)
+  return geo
+}
+
 export class SceneManager {
   readonly game = new Game()
   private readonly bot = new Bot()
@@ -100,11 +161,22 @@ export class SceneManager {
   private clock = new THREE.Clock()
   private platform = new THREE.Group()
   private deck!: THREE.Mesh
+  private deckEdges!: THREE.LineSegments
+  private deckKey = ''
+  /** Holds the ball's position; the sphere inside only rolls */
+  private ballRig = new THREE.Group()
+  private fovKick = 0
+  private rocketViews: RocketViews
   private crumbleStrip!: THREE.Mesh
   private sphere!: THREE.Mesh
   private shadowBlob!: THREE.Mesh
-  private orb!: THREE.Mesh
-  private orbGlow!: THREE.Sprite
+  private coinViews: CoinViews
+  private hazardViews: HazardViews
+  /** Live reflection probe at the ball, so the steel mirrors the deck, coins and hazards */
+  private reflectionTarget = new THREE.WebGLCubeRenderTarget(REFLECTION_SIZE, { type: THREE.HalfFloatType })
+  private reflectionCamera = new THREE.CubeCamera(0.05, 30, this.reflectionTarget)
+  private reflectionFrame = 0
+  private tickTimer = 0
   private windArrow = new THREE.Group()
   private windArrowMat!: THREE.MeshBasicMaterial
   private trail = new Trail()
@@ -120,7 +192,7 @@ export class SceneManager {
   private perfTimer = 0
 
   // Shared resources for hazards
-  private meteorGeo = new THREE.IcosahedronGeometry(METEOR_RADIUS, 1)
+  private meteorGeo = meteorGeometry()
   private meteorMat: THREE.MeshStandardMaterial
   private ringGeo = new THREE.RingGeometry(0.86, 1, 48)
   private discGeo = new THREE.CircleGeometry(1, 48)
@@ -143,7 +215,7 @@ export class SceneManager {
   private readonly tmpAxis = new THREE.Vector3()
   private readonly tmpQuat = new THREE.Quaternion()
   private readonly hud: HudSnapshot = {
-    phase: 'dropping', score: 0, seconds: 0, level: 1, combo: 0, calm: 0,
+    phase: 'dropping', seconds: 0, level: 1, calm: 0, coins: 0,
     meteorIncoming: false, gust: null, mode: 'autopilot', rollRad: 0, pitchRad: 0
   }
   /** Who is playing the current round; autopilot rounds don't count for scores */
@@ -162,9 +234,12 @@ export class SceneManager {
     })
     this.scene = this.buildScene()
     this.camera = this.buildCamera()
+    this.coinViews = new CoinViews(this.envMap, this.radial, this.shadowMat, DECK_TOP)
+    this.hazardViews = new HazardViews(DECK_TOP)
+    this.rocketViews = new RocketViews(this.envMap, DECK_TOP)
     this.buildObjects()
 
-    this.input = new TiltInput(container)
+    this.input = new TiltInput()
     this.input.onManualInput = this.handleManualInput
 
     container.appendChild(this.renderer.domElement)
@@ -210,6 +285,10 @@ export class SceneManager {
       if (Array.isArray(mat)) mat.forEach((m) => m.dispose())
       else mat?.dispose()
     })
+    this.coinViews.dispose()
+    this.hazardViews.dispose()
+    this.rocketViews.dispose()
+    this.reflectionTarget.dispose()
     this.envMap.dispose()
     this.radial.dispose()
     this.renderer.dispose()
@@ -257,16 +336,13 @@ export class SceneManager {
   private buildObjects(): void {
     this.scene.add(this.platform)
 
-    // Deck: a unit box scaled to the current (possibly crumbled) bounds
+    // Deck: rebuilt whenever the bounds shrink or a rocket blows a hole in it
     const deckMat = new THREE.MeshStandardMaterial({ color: 0x3c4048, roughness: 1.0, metalness: 0.0 })
-    this.deck = new THREE.Mesh(this.unitBox, deckMat)
-    const edges = new THREE.LineSegments(
-      new THREE.EdgesGeometry(this.unitBox),
-      new THREE.LineBasicMaterial({ color: 0x9aa0aa })
-    )
-    this.deck.add(edges)
+    this.deck = new THREE.Mesh(new THREE.BufferGeometry(), deckMat)
+    this.deckEdges = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0x9aa0aa }))
+    this.deck.add(this.deckEdges)
     this.platform.add(this.deck)
-    this.layoutDeck(this.game.bounds)
+    this.syncDeck()
 
     this.crumbleStrip = new THREE.Mesh(this.unitBox, new THREE.MeshBasicMaterial({
       color: new THREE.Color(1.6, 0.2, 0.1), transparent: true, opacity: 0, depthWrite: false,
@@ -277,9 +353,11 @@ export class SceneManager {
 
     // Ball
     const sphereGeo = new THREE.SphereGeometry(BALL_RADIUS, 48, 32)
-    this.sphere = new THREE.Mesh(sphereGeo, createBallMaterial(this.envMap))
-    this.sphere.position.set(0, SPHERE_Y + DROP_HEIGHT, 0)
-    this.platform.add(this.sphere)
+    this.sphere = new THREE.Mesh(sphereGeo, createBallMaterial(this.reflectionTarget.texture))
+    this.scene.add(this.reflectionCamera)
+    this.ballRig.position.set(0, SPHERE_Y + DROP_HEIGHT, 0)
+    this.ballRig.add(this.sphere)
+    this.platform.add(this.ballRig)
 
     this.shadowBlob = new THREE.Mesh(this.discGeo, this.shadowMat)
     this.shadowBlob.rotation.x = -Math.PI / 2
@@ -287,19 +365,10 @@ export class SceneManager {
     this.shadowBlob.scale.setScalar(BALL_RADIUS * 1.5)
     this.platform.add(this.shadowBlob)
 
-    // Orb
-    this.orb = new THREE.Mesh(
-      new THREE.IcosahedronGeometry(ORB_RADIUS, 2),
-      new THREE.MeshBasicMaterial({ color: GOLD })
-    )
-    this.orbGlow = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: this.radial, color: new THREE.Color(1.6, 1.0, 0.25), transparent: true,
-      blending: THREE.AdditiveBlending, depthWrite: false
-    }))
-    this.orbGlow.scale.setScalar(ORB_RADIUS * 7)
-    this.orb.add(this.orbGlow)
-    this.orb.visible = false
-    this.platform.add(this.orb)
+    // Holes sit under coins; coins draw above
+    this.platform.add(this.hazardViews.object)
+    this.platform.add(this.rocketViews.object)
+    this.platform.add(this.coinViews.object)
 
     // Gust direction arrow, lying on the deck
     const shape = new THREE.Shape()
@@ -327,9 +396,17 @@ export class SceneManager {
     this.platform.add(this.particles.object)
   }
 
-  private layoutDeck(b: Bounds): void {
-    this.deck.scale.set(b.maxX - b.minX, PLATFORM_H, b.maxZ - b.minZ)
-    this.deck.position.set((b.minX + b.maxX) / 2, 0, (b.minZ + b.maxZ) / 2)
+  private syncDeck(): void {
+    const b = this.game.bounds
+    let key = `${b.minX},${b.maxX},${b.minZ},${b.maxZ}`
+    for (const p of this.game.pits) key += `|${p.id}:${Math.min(1, p.age / PIT_OPEN).toFixed(2)}`
+    if (key === this.deckKey) return
+    this.deckKey = key
+    const geo = deckGeometry(b, this.game.pits)
+    this.deck.geometry.dispose()
+    this.deck.geometry = geo
+    this.deckEdges.geometry.dispose()
+    this.deckEdges.geometry = new THREE.EdgesGeometry(geo, 30)
   }
 
   /** Box covering the strip of deck that a crumble on `side` removes. */
@@ -346,10 +423,13 @@ export class SceneManager {
     const w = this.container.clientWidth
     const h = this.container.clientHeight
     if (w === 0 || h === 0) return
+    // The 3D view fills the window below the coin count, never under it
+    const viewH = h - Math.min(TOP_INSET, Math.round(h * 0.2))
     this.renderer.setSize(w, h)
-    this.camera.aspect = w / h
+    this.renderer.setViewport(0, 0, w, viewH)
+    this.camera.aspect = w / viewH
     this.camera.updateProjectionMatrix()
-    this.overlay.setAspect(w / h)
+    this.overlay.setAspect(w / viewH)
   }
 
   private readonly unlockAudio = (): void => {
@@ -369,7 +449,12 @@ export class SceneManager {
     this.trail.clear()
     this.sphereQuat.identity()
     this.sphere.quaternion.identity()
-    this.layoutDeck(this.game.bounds)
+    this.sphere.scale.setScalar(1)
+    this.sphere.visible = true
+    this.coinViews.clear()
+    this.hazardViews.clear()
+    this.rocketViews.clear()
+    this.syncDeck()
     for (const id of [...this.meteors.keys()]) this.removeMeteor(id)
     for (const id of [...this.icePatches.keys()]) this.removeIce(id)
   }
@@ -406,8 +491,14 @@ export class SceneManager {
     this.platform.rotation.z = roll + jolt * this.joltDirX
     this.platform.rotation.x = pitch + jolt * this.joltDirZ
 
+    this.syncDeck()
     this.syncBall(dt, elapsed)
-    this.syncOrb(elapsed)
+    this.rocketViews.sync(game, elapsed, dt, (x, y, z, vx, vy, vz, color, life) =>
+      this.particles.emit(x, y, z, vx, vy, vz, color, life))
+    this.coinViews.sync(game.coinList, elapsed, dt, game.phase === 'playing')
+    this.hazardViews.sync(game, elapsed, (x, y, z) =>
+      this.particles.emit(x, y, z, (Math.random() - 0.5) * 0.6, 0.8 + Math.random(), (Math.random() - 0.5) * 0.6, SPARK, 0.35))
+    this.tickCoins(dt)
     this.syncMeteors(dt)
     this.syncIce()
     this.syncCrumble(dt, elapsed)
@@ -425,6 +516,12 @@ export class SceneManager {
       CAMERA_BASE.z + (Math.random() - 0.5) * s * 0.5
     )
     this.camera.lookAt(CAMERA_TARGET)
+    // Little zoom punch on every coin
+    if (this.fovKick > 0) {
+      this.fovKick = Math.max(0, this.fovKick - dt * 4)
+      this.camera.fov = BASE_FOV - 2.2 * Math.sin(Math.PI * Math.min(1, this.fovKick))
+      this.camera.updateProjectionMatrix()
+    }
 
     // Overlay: red edge glow when the ball nears an edge
     this.flash = Math.max(0, this.flash - dt * 3)
@@ -433,22 +530,76 @@ export class SceneManager {
     u.uFlash.value = this.flash
     u.uDanger.value = game.phase === 'playing' ? this.edgeDanger() : 0
 
+    this.updateReflection()
     this.renderer.render(this.scene, this.camera)
 
     if (this.onFrame) {
       const hud = this.hud
       hud.phase = game.phase
-      hud.score = game.score
       hud.seconds = game.roundTime
       hud.level = game.level
-      hud.combo = game.combo
       hud.calm = game.calm
+      hud.coins = game.coins
       hud.meteorIncoming = game.meteorIncoming
       hud.gust = game.gust ? game.gust.state : null
       hud.mode = this.roundMode === 'autopilot' ? 'autopilot' : this.input.mode
       hud.rollRad = roll
       hud.pitchRad = pitch
       this.onFrame(hud)
+    }
+  }
+
+  /**
+   * Re-render the ball's surroundings into its cube map every other frame. The
+   * studio light rig stands in for the room behind the deck.
+   */
+  private updateReflection(): void {
+    if (this.reflectionFrame++ % 2 !== 0) return
+    this.sphere.getWorldPosition(this.reflectionCamera.position)
+    const scene = this.scene
+    const fog = scene.fog
+    const sphereVisible = this.sphere.visible
+    this.sphere.visible = false
+    this.overlay.mesh.visible = false
+    scene.background = this.envMap
+    scene.backgroundIntensity = 1
+    scene.fog = null
+    this.reflectionCamera.update(this.renderer, scene)
+    scene.background = null
+    scene.fog = fog
+    this.overlay.mesh.visible = true
+    this.sphere.visible = sphereVisible
+  }
+
+  private confetti(x: number, y: number, z: number, count: number, speed: number): void {
+    for (const c of CONFETTI) this.particles.burst(x, y, z, Math.ceil(count / CONFETTI.length), speed, c, 0.9, 0.6)
+  }
+
+  /** Damped wobble of the whole board, tipped toward (x, z). */
+  private jolt(x: number, z: number, amp: number): void {
+    this.joltTime = 0
+    this.joltAmp = amp
+    const d = Math.hypot(x, z) || 1
+    this.joltDirX = -x / d
+    this.joltDirZ = z / d
+  }
+
+  /** Clock ticks for the coin that is about to run out. */
+  private tickCoins(dt: number): void {
+    const game = this.game
+    if (game.phase !== 'playing') return
+    let left = Infinity
+    for (const c of game.coinList) {
+      if (!c.bonus && c.state === 'grounded') left = Math.min(left, Game.timeLeft(c))
+    }
+    if (left > 2) {
+      this.tickTimer = 0
+      return
+    }
+    this.tickTimer -= dt
+    if (this.tickTimer <= 0) {
+      this.sfx.coinTick(1 - left / 2)
+      this.tickTimer = 0.12 + 0.28 * (left / 2)
     }
   }
 
@@ -485,7 +636,8 @@ export class SceneManager {
         this.shake = Math.max(this.shake, 0.25)
         break
       case 'roundEnd':
-        this.sfx.fall()
+        if (e.cause === 'fell') this.sfx.fall()
+        if (e.cause === 'pit') this.sfx.pitFall()
         break
       case 'levelUp':
         if (e.level > 1) {
@@ -493,12 +645,44 @@ export class SceneManager {
           this.flash = 0.35
         }
         break
-      case 'orb':
-        this.sfx.orb(e.combo)
-        this.particles.burst(e.x, DECK_TOP + 0.15, e.z, 18 + e.combo * 4, 1.8, GOLD, 0.7)
+      case 'coinSpawn':
+        this.sfx.coinSpawn(e.spawn)
         break
-      case 'comboLost':
-        this.sfx.comboLost()
+      case 'coinLand':
+        this.sfx.coinLand(e.spawn)
+        this.particles.burst(e.x, DECK_TOP + 0.03, e.z, e.spawn === 'drop' || e.spawn === 'toss' ? 14 : 6, 1.0, e.bonus ? SILVER : GOLD, 0.4)
+        break
+      case 'coin':
+        this.sfx.coin(e.coins, e.bonus)
+        this.particles.burst(e.x, DECK_TOP + 0.2, e.z, e.bonus ? 14 : 24, 2.0, e.bonus ? SILVER : GOLD, 0.7)
+        this.confetti(e.x, DECK_TOP + 0.25, e.z, e.bonus ? 15 : 25, 2.4)
+        this.fovKick = 1
+        break
+      case 'coinLost':
+        if (e.bonus) this.particles.burst(e.x, DECK_TOP + 0.2, e.z, 8, 0.6, DUST, 0.5)
+        break
+      case 'coinExpired':
+        this.sfx.coinExpired()
+        this.particles.burst(e.x, DECK_TOP + 0.2, e.z, 60, 2.6, SPARK, 0.9)
+        this.particles.burst(this.game.ball.x, SPHERE_Y, this.game.ball.z, 70, 3.0, SPARK, 0.9)
+        this.shake = Math.max(this.shake, 0.6)
+        this.flash = Math.max(this.flash, 0.5)
+        break
+      case 'rush':
+        this.sfx.rush()
+        this.flash = Math.max(this.flash, 0.2)
+        break
+      case 'holeOpen':
+        this.sfx.holeOpen()
+        this.particles.burst(e.x, DECK_TOP + 0.05, e.z, 30, 1.4, VOID, 0.8, -0.3)
+        break
+      case 'sweepWarn':
+        this.sfx.sweepWarn()
+        break
+      case 'sweepHit':
+        this.sfx.bump(e.speed)
+        this.particles.burst(e.x, SPHERE_Y, e.z, 14, 1.6, SPARK, 0.35)
+        this.shake = Math.max(this.shake, 0.15)
         break
       case 'gustWarn':
         this.sfx.gustWarn()
@@ -516,20 +700,39 @@ export class SceneManager {
         this.sfx.impact(e.strength)
         this.particles.burst(e.x, DECK_TOP + 0.05, e.z, 70, 3.2 * k, SPARK, 0.8)
         this.particles.burst(e.x, DECK_TOP + 0.05, e.z, 40, 1.6 * k, DUST, 1.2, 0.5)
+        this.particles.burst(e.x, DECK_TOP + 0.1, e.z, 40, 2.2 * k, FIRE, 0.6, 0.3)
+        this.rocketViews.shockwave(e.x, e.z, 1.5, BLAST_RING)
         this.shake = Math.max(this.shake, 0.55 * Math.min(1.4, k))
         this.flash = Math.max(this.flash, 0.2)
-        this.joltTime = 0
-        this.joltAmp = 0.035 * Math.min(1.5, k)
         // Tip the board toward the impact point
-        const d = Math.hypot(e.x, e.z) || 1
-        this.joltDirX = -e.x / d
-        this.joltDirZ = e.z / d
+        this.jolt(e.x, e.z, 0.035 * Math.min(1.5, k))
         break
       }
       case 'bump':
         this.sfx.bump(e.speed)
         this.particles.burst(e.x, SPHERE_Y, e.z, 8, 1.2, SPARK, 0.3)
         break
+      case 'rocketLock':
+        this.sfx.rocketLock(this.game.rockets.find((r) => r.id === e.id)?.warn ?? 1.4)
+        break
+      case 'rocketLaunch':
+        this.sfx.rocketLaunch()
+        break
+      case 'rocketBlast': {
+        const k = e.strength / 4
+        this.sfx.rocketBlast(e.strength)
+        this.particles.burst(e.x, DECK_TOP + 0.1, e.z, 40, 1.2, WHITE_HOT, 0.25)
+        this.particles.burst(e.x, DECK_TOP + 0.1, e.z, 90, 3.6 * k, FIRE, 0.7, 0.2)
+        this.particles.burst(e.x, DECK_TOP + 0.05, e.z, 50, 2.4 * k, SPARK, 0.9)
+        this.particles.burst(e.x, DECK_TOP + 0.15, e.z, 50, 1.2, SMOKE, 1.5, -0.4)
+        this.rocketViews.shockwave(e.x, e.z, BLAST_RADIUS * 1.4, BLAST_RING, 0.6)
+        this.rocketViews.shockwave(e.x, e.z, BLAST_RADIUS * 0.8, WHITE_HOT, 0.3)
+        if (e.pit) this.spawnDebris(e.x, e.z)
+        this.shake = Math.max(this.shake, 0.75)
+        this.flash = Math.max(this.flash, 0.35)
+        this.jolt(e.x, e.z, 0.05)
+        break
+      }
       case 'crumbleWarn':
         this.sfx.crumbleWarn()
         break
@@ -537,7 +740,6 @@ export class SceneManager {
         this.sfx.crumble()
         this.shake = Math.max(this.shake, 0.35)
         this.spawnChunks(e.from, e.side)
-        this.layoutDeck(e.to)
         break
       case 'ice':
         this.addIce(e.id, e.x, e.z, e.r)
@@ -556,7 +758,7 @@ export class SceneManager {
       case 'dropping': {
         const progress = Math.min(game.phaseTime / DROP_DURATION, 1.0)
         const ease = progress * progress            // quadratic ease-in (accelerating fall)
-        this.sphere.position.set(0, SPHERE_Y + DROP_HEIGHT * (1 - ease), 0)
+        this.ballRig.position.set(0, SPHERE_Y + DROP_HEIGHT * (1 - ease), 0)
         this.shadowBlob.visible = true
         this.shadowBlob.position.set(0, DECK_TOP + 0.001, 0)
         this.shadowBlob.scale.setScalar(BALL_RADIUS * 1.5 * (0.3 + 0.7 * ease))
@@ -564,9 +766,9 @@ export class SceneManager {
       }
 
       case 'playing': {
-        const prevX = this.sphere.position.x
-        const prevZ = this.sphere.position.z
-        this.sphere.position.set(x, SPHERE_Y, z)
+        const prevX = this.ballRig.position.x
+        const prevZ = this.ballRig.position.z
+        this.ballRig.position.set(x, SPHERE_Y, z)
         this.shadowBlob.visible = true
         this.shadowBlob.position.set(x, DECK_TOP + 0.001, z)
         this.shadowBlob.scale.setScalar(BALL_RADIUS * 1.5)
@@ -580,9 +782,40 @@ export class SceneManager {
       }
 
       case 'recovering': {
-        // Ball flies off the edge and falls downward
         const t = game.phaseTime
-        this.sphere.position.set(
+        if (game.deathCause === 'hole' && game.deathHole) {
+          // Spiral into the hole and vanish
+          const h = game.deathHole
+          const k = Math.min(1, t / 0.7)
+          const a = t * 14
+          const r = (1 - k) * 0.18
+          this.ballRig.position.set(h.x + Math.cos(a) * r, SPHERE_Y - k * 0.6, h.z + Math.sin(a) * r)
+          this.sphere.scale.setScalar(Math.max(0.001, 1 - k))
+          this.shadowBlob.visible = false
+          if (k < 1 && Math.random() < 0.5) {
+            this.particles.emit(h.x, DECK_TOP + 0.05, h.z, (Math.random() - 0.5) * 0.5, 0.6, (Math.random() - 0.5) * 0.5, VOID, 0.5)
+          }
+          break
+        }
+        if (game.deathCause === 'pit' && game.deathPit) {
+          // Slide to the middle of the hole and drop through it, spinning
+          const p = game.deathPit
+          const k = Math.min(1, t * 7)
+          this.ballRig.position.set(x + (p.x - x) * k, SPHERE_Y - FALL_GRAVITY * 0.7 * t * t, z + (p.z - z) * k)
+          this.rollSphere(this.sphere, this.sphereQuat, dt * 0.6, dt * 0.3, BALL_RADIUS)
+          this.shadowBlob.visible = false
+          break
+        }
+        if (game.deathCause === 'coin') {
+          // The timer ran out: the ball bursts where it stands
+          const k = Math.min(1, t / 0.25)
+          this.sphere.scale.setScalar(Math.max(0.001, 1 + 0.3 * k - 1.3 * k * k))
+          this.sphere.visible = k < 1
+          this.shadowBlob.scale.setScalar(BALL_RADIUS * 1.5 * Math.max(0.001, 1 - k))
+          break
+        }
+        // Ball flies off the edge and falls downward
+        this.ballRig.position.set(
           x + game.fallVx * t * 1.4,
           SPHERE_Y - FALL_GRAVITY * t * t,
           z + game.fallVz * t * 1.4
@@ -608,18 +841,6 @@ export class SceneManager {
     return this.game.ice.some((p) => Math.hypot(x - p.x, z - p.z) < p.r)
   }
 
-  private syncOrb(elapsed: number): void {
-    const o = this.game.orb
-    const show = !!o && this.game.phase === 'playing'
-    this.orb.visible = show
-    if (!o || !show) return
-    const pop = Math.min(1, o.age / 0.25)
-    this.orb.scale.setScalar(pop * (1 + 0.08 * Math.sin(elapsed * 6)))
-    this.orb.position.set(o.x, DECK_TOP + ORB_RADIUS + 0.06 + 0.05 * Math.sin(elapsed * 3), o.z)
-    this.orb.rotation.y = elapsed * 2
-    this.orbGlow.material.opacity = 0.55 + 0.25 * Math.sin(elapsed * 5)
-  }
-
   private addMeteor(id: number): void {
     const material = this.meteorMat.clone()
     const mesh = new THREE.Mesh(this.meteorGeo, material)
@@ -634,16 +855,27 @@ export class SceneManager {
     ring.rotation.x = -Math.PI / 2
     const disc = new THREE.Mesh(this.discGeo, warnMaterial)
     disc.rotation.x = -Math.PI / 2
-    this.platform.add(mesh, shadow, ring, disc)
-    this.meteors.set(id, { mesh, material, shadow, ring, disc, warnMaterial, quat: new THREE.Quaternion(), lastX: 0, lastZ: 0 })
+    const glowMat = new THREE.SpriteMaterial({
+      map: this.radial, color: new THREE.Color(2.4, 0.8, 0.2), transparent: true, opacity: 0,
+      depthWrite: false, blending: THREE.AdditiveBlending
+    })
+    const glow = new THREE.Sprite(glowMat)
+    glow.visible = false
+    mesh.rotation.set(Math.random() * 6, Math.random() * 6, 0)
+    this.platform.add(mesh, shadow, ring, disc, glow)
+    this.meteors.set(id, {
+      mesh, material, shadow, ring, disc, glow, glowMat, warnMaterial, quat: new THREE.Quaternion().setFromEuler(mesh.rotation),
+      lastX: 0, lastZ: 0
+    })
   }
 
   private removeMeteor(id: number): void {
     const v = this.meteors.get(id)
     if (!v) return
-    this.platform.remove(v.mesh, v.shadow, v.ring, v.disc)
+    this.platform.remove(v.mesh, v.shadow, v.ring, v.disc, v.glow)
     v.material.dispose()
     v.warnMaterial.dispose()
+    v.glowMat.dispose()
     this.meteors.delete(id)
   }
 
@@ -669,15 +901,28 @@ export class SceneManager {
           const fallStart = m.warn - METEOR_FALL_TIME
           if (m.t >= fallStart) {
             const f = (m.t - fallStart) / METEOR_FALL_TIME
+            const up = METEOR_DROP * (1 - f * f)
             v.mesh.visible = true
-            v.mesh.position.set(x, METEOR_Y + METEOR_DROP * (1 - f * f), z)
-            v.mesh.rotation.x += dt * 6
-            v.material.emissiveIntensity = 0.45
+            v.mesh.position.set(x + METEOR_SLANT.x * up, METEOR_Y + METEOR_SLANT.y * up, z + METEOR_SLANT.z * up)
+            v.mesh.rotation.x += dt * 9
+            v.mesh.rotation.z += dt * 5
+            v.material.emissiveIntensity = 2.2
+            v.glow.visible = true
+            v.glow.position.copy(v.mesh.position)
+            v.glow.scale.setScalar(METEOR_RADIUS * (5 + Math.random()))
+            v.glowMat.opacity = 0.9
             v.shadow.visible = true
             v.shadow.position.set(x, DECK_TOP + 0.002, z)
             v.shadow.scale.setScalar(METEOR_RADIUS * (0.6 + 0.9 * f))
-            this.particles.emit(x + (Math.random() - 0.5) * 0.2, v.mesh.position.y + 0.3, z + (Math.random() - 0.5) * 0.2,
-              0, 1.5, 0, SPARK, 0.35)
+            // Fire streams off behind it, smoke further back
+            const p0 = v.mesh.position
+            for (let i = 0; i < 4; i++) {
+              const j = METEOR_RADIUS * 0.8
+              this.particles.emit(p0.x + (Math.random() - 0.5) * j, p0.y + (Math.random() - 0.5) * j, p0.z + (Math.random() - 0.5) * j,
+                METEOR_SLANT.x * 2 + (Math.random() - 0.5), METEOR_SLANT.y * 2, METEOR_SLANT.z * 2 + (Math.random() - 0.5),
+                i === 0 ? SPARK : FIRE, 0.3 + Math.random() * 0.2)
+            }
+            this.particles.emit(p0.x, p0.y, p0.z, METEOR_SLANT.x, METEOR_SLANT.y + 0.3, METEOR_SLANT.z, SMOKE, 0.9)
           } else {
             v.shadow.visible = false
           }
@@ -691,8 +936,12 @@ export class SceneManager {
           v.mesh.position.set(x, METEOR_Y, z)
           v.mesh.scale.setScalar(1)
           this.rollSphere(v.mesh, v.quat, x - v.lastX, z - v.lastZ, METEOR_RADIUS)
-          // Glows hot on landing, then cools
-          v.material.emissiveIntensity = 0.4 * Math.exp(-m.t * 1.5) + (m.t > METEOR_LIFE - 1 ? 0.3 : 0)
+          // Cracks glow hot on landing, then cool to embers (and flare before it sinks)
+          v.material.emissiveIntensity = 0.35 + 1.8 * Math.exp(-m.t * 1.2) + (m.t > METEOR_LIFE - 1 ? 0.8 : 0)
+          v.glowMat.opacity = 0.9 * Math.exp(-m.t * 3)
+          v.glow.visible = v.glowMat.opacity > 0.02
+          v.glow.position.set(x, METEOR_Y, z)
+          if (Math.random() < 0.08) this.particles.emit(x, METEOR_Y + METEOR_RADIUS, z, 0, 0.5, 0, SMOKE, 0.8)
           v.shadow.visible = true
           v.shadow.position.set(x, DECK_TOP + 0.002, z)
           v.shadow.scale.setScalar(METEOR_RADIUS * 1.5)
@@ -821,6 +1070,27 @@ export class SceneManager {
         age: 0
       })
       this.particles.burst(mesh.position.x, DECK_TOP, mesh.position.z, 6, 0.8, DUST, 0.8, 0.3)
+    }
+  }
+
+  /** Bits of plate thrown up when a rocket punches a hole. */
+  private spawnDebris(x: number, z: number): void {
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2 + Math.random() * 0.5
+      const mesh = new THREE.Mesh(this.unitBox, this.chunkMat)
+      const size = 0.06 + Math.random() * 0.07
+      mesh.scale.set(size, PLATFORM_H, size * (0.6 + Math.random()))
+      mesh.position.set(x + Math.cos(a) * 0.2, DECK_TOP, z + Math.sin(a) * 0.2)
+      this.platform.add(mesh)
+      this.chunks.push({
+        mesh,
+        vx: Math.cos(a) * (1 + Math.random() * 1.5),
+        vy: 2.5 + Math.random() * 2.5,
+        vz: Math.sin(a) * (1 + Math.random() * 1.5),
+        spinX: (Math.random() - 0.5) * 18,
+        spinZ: (Math.random() - 0.5) * 18,
+        age: 0
+      })
     }
   }
 
