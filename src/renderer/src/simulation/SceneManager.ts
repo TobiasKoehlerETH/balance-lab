@@ -51,6 +51,8 @@ const CONFETTI = [
   new THREE.Color(0.6, 2.2, 0.6), new THREE.Color(2.4, 0.9, 0.3)
 ]
 const REFLECTION_SIZE = 128
+/** Mid-grey plate: lighter than the dark background, a step darker than the steel ball */
+const DECK_COLOR = 0x555c67
 
 export interface HudSnapshot {
   phase: Phase
@@ -197,7 +199,7 @@ export class SceneManager {
   private ringGeo = new THREE.RingGeometry(0.86, 1, 48)
   private discGeo = new THREE.CircleGeometry(1, 48)
   private unitBox = new THREE.BoxGeometry(1, 1, 1)
-  private chunkMat = new THREE.MeshStandardMaterial({ color: 0x3c4048, roughness: 1 })
+  private chunkMat = new THREE.MeshStandardMaterial({ color: DECK_COLOR, roughness: 0.6, metalness: 0.2 })
   private meteors = new Map<number, MeteorView>()
   private icePatches = new Map<number, IceView>()
   private chunks: Chunk[] = []
@@ -303,7 +305,7 @@ export class SceneManager {
     // No shadow map: soft contact blobs look better here and cost nothing
     renderer.shadowMap.enabled = false
     renderer.toneMapping = THREE.ACESFilmicToneMapping
-    renderer.toneMappingExposure = 1.0
+    renderer.toneMappingExposure = 1.1
     renderer.setClearColor(0x060608)
     return renderer
   }
@@ -312,13 +314,14 @@ export class SceneManager {
     const scene = new THREE.Scene()
     scene.fog = new THREE.Fog(0x060608, 8, 22)
 
-    scene.add(new THREE.AmbientLight(0x1a1a1e, 1.0))
+    // The background stays dark; these only light the board, ball and coins
+    scene.add(new THREE.AmbientLight(0x8a96ad, 1.4))
 
-    const key = new THREE.DirectionalLight(0xffffff, 1.1)
+    const key = new THREE.DirectionalLight(0xfff0d8, 2.2)   // warm key
     key.position.set(4, 8, 5)
     scene.add(key)
 
-    const rim = new THREE.DirectionalLight(0x282830, 0.5)
+    const rim = new THREE.DirectionalLight(0x6fa8ff, 1.4)   // cool rim from behind
     rim.position.set(-4, 2, -3)
     scene.add(rim)
 
@@ -337,9 +340,11 @@ export class SceneManager {
     this.scene.add(this.platform)
 
     // Deck: rebuilt whenever the bounds shrink or a rocket blows a hole in it
-    const deckMat = new THREE.MeshStandardMaterial({ color: 0x3c4048, roughness: 1.0, metalness: 0.0 })
+    const deckMat = new THREE.MeshStandardMaterial({
+      color: DECK_COLOR, roughness: 0.6, metalness: 0.2, envMap: this.envMap, envMapIntensity: 0.6
+    })
     this.deck = new THREE.Mesh(new THREE.BufferGeometry(), deckMat)
-    this.deckEdges = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0x9aa0aa }))
+    this.deckEdges = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xd8dde4 }))
     this.deck.add(this.deckEdges)
     this.platform.add(this.deck)
     this.syncDeck()
