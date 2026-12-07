@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { Game, GameEvent, DROP_DURATION, HOLE_OPEN, PIT_OPEN, ROCKET_FLIGHT, Coin } from '../src/renderer/src/game/Game'
+import { Game, GameEvent, DROP_DURATION, HOLE_OPEN, PIT_OPEN, ROCKET_FLIGHT, MIN_SPAN, SHRINK_STEP, Coin } from '../src/renderer/src/game/Game'
 import { Bot } from '../src/renderer/src/game/bot'
 import { levelForTime, levelParams } from '../src/renderer/src/game/difficulty'
 
@@ -107,24 +107,28 @@ describe('game rules', () => {
     expect(game.coins).toBe(before)
   })
 
-  it('a coin left lying too long ends the round', () => {
+  it('a missed coin shrinks the plate fast; a miss on the smallest plate ends the round', () => {
     const game = new Game(seeded(6))
     land(game)
     const events: GameEvent[] = []
-    for (let t = 0; t < 12 && game.phase === 'playing'; t += FRAME) {
+    for (let t = 0; t < 60 && game.phase === 'playing'; t += FRAME) {
       // Keep the ball moving in a small circle, nowhere near collecting anything
       game.ball.x = Math.cos(t * 3) * 0.2
       game.ball.z = Math.sin(t * 3) * 0.2
       game.ball.vx = game.ball.vz = 1
-      game.coinList.forEach((c) => { c.tx = c.x = 1.8; c.tz = c.z = 1.8 })
+      game.coinList.forEach((c) => { c.tx = c.x = 0.7; c.tz = c.z = 0.7 })
+      game.meteors = []
       game.step(FRAME, 0, 0)
       events.push(...game.drainEvents())
     }
+    const shrinks = events.filter((e) => e.type === 'shrink')
     const end = events.find((e) => e.type === 'roundEnd')
-    expect(events.some((e) => e.type === 'coinExpired')).toBe(true)
+    // 5.0 wide, 0.6 off per miss, never below MIN_SPAN
+    expect(shrinks).toHaveLength(Math.floor((5 - MIN_SPAN) / (2 * SHRINK_STEP) + 1e-9))
+    expect(game.bounds.maxX - game.bounds.minX).toBeCloseTo(MIN_SPAN)
+    expect(events.filter((e) => e.type === 'coinExpired')).toHaveLength(shrinks.length + 1)
     expect(end && end.type === 'roundEnd' && end.cause).toBe('coin')
   })
-
   it('a missed gold-rush coin costs nothing', () => {
     const game = new Game(seeded(7))
     land(game)
@@ -186,6 +190,11 @@ describe('game rules', () => {
   it('a rocket blast kicks the ball away and blows a hole the ball can fall through', () => {
     const game = new Game(seeded(10))
     land(game)
+    game.roundTime = 75   // rockets level: holes allowed
+    game.step(FRAME, 0, 0)
+    game.drainEvents()
+    game.meteors = []
+    game.rockets = []
     game.rockets.push({ id: 600, state: 'flight', t: ROCKET_FLIGHT - FRAME / 2, warn: 1.5, x: 1, z: 0, sx: 6, sz: 0 })
     game.ball.x = 1.6
     game.ball.z = 0
@@ -217,8 +226,10 @@ describe('game rules', () => {
     expect(levelForTime(14)).toBe(2)
     expect(levelParams(1).gustInterval).toBeNull()
     expect(levelParams(2).gustInterval).not.toBeNull()
-    expect(levelParams(2).crumbleInterval).toBeNull()
-    expect(levelParams(3).crumbleInterval).not.toBeNull()
+    expect(levelParams(2).pierceInterval).toBeNull()
+    expect(levelParams(2).maxPits).toBe(0)
+    expect(levelParams(3).pierceInterval).not.toBeNull()
+    expect(levelParams(9).maxPits).toBeGreaterThan(levelParams(3).maxPits)
     expect(levelParams(3).iceInterval).toBeNull()
     expect(levelParams(4).iceInterval).not.toBeNull()
     expect(levelParams(3).rushInterval).toBeNull()
@@ -229,8 +240,10 @@ describe('game rules', () => {
     expect(levelParams(8).calmAllowance).toBeLessThan(levelParams(1).calmAllowance)
     expect(levelParams(1).coinSpawns).toEqual(['drop'])
     expect(levelParams(3).coinSpawns).toEqual(['drop', 'toss', 'roll'])
-    expect(levelParams(6).maxCoins).toBe(1)
-    expect(levelParams(7).maxCoins).toBe(2)
+    expect(levelParams(2).maxCoins).toBe(1)
+    expect(levelParams(3).maxCoins).toBe(2)
+    expect(levelParams(8).maxCoins).toBe(3)
+    expect(levelParams(24).coinTime).toBeLessThan(1)
     expect(levelParams(7).holeInterval).toBeNull()
     expect(levelParams(8).holeInterval).not.toBeNull()
     expect(levelParams(8).sweepInterval).toBeNull()
@@ -238,25 +251,50 @@ describe('game rules', () => {
     expect(levelParams(12).coinTime).toBeLessThan(levelParams(1).coinTime)
   })
 
-  it('crumbling shrinks the platform but never below a playable size', () => {
+  it('meteors punch holes through the plate, more and more but never shrinking it', () => {
     const game = new Game(seeded(5))
     land(game)
     game.roundTime = 200   // jump to a late level
+    let through = 0
     for (let t = 0; t < 120; t += FRAME) {
-      game.ball.x = (game.bounds.minX + game.bounds.maxX) / 2
-      game.ball.z = (game.bounds.minZ + game.bounds.maxZ) / 2
+      game.ball.x = game.ball.z = 0
       game.ball.vx = game.ball.vz = 1
-      game.meteors = []
+      game.rockets = []
       game.coinList = []
       game.holes = []
       game.sweeper = null
+      // Only the hole-punching meteors, which land away from the ball
+      game.params.showerInterval = null
+      game.calm = 0
       game.step(FRAME, 0, 0)
-      game.drainEvents()
+      for (const e of game.drainEvents()) if (e.type === 'meteorImpact' && e.pit) through++
+    }
+    expect(game.phase).toBe('playing')
+    expect(game.pits.length).toBe(through)
+    expect(game.pits.length).toBeGreaterThan(3)
+    expect(game.pits.length).toBeLessThanOrEqual(game.params.maxPits)
+    // Holes never overlap each other
+    for (const a of game.pits) {
+      for (const b of game.pits) {
+        if (a !== b) expect(Math.hypot(a.x - b.x, a.z - b.z)).toBeGreaterThan(a.r + b.r)
+      }
     }
     const b = game.bounds
-    expect(b.maxX - b.minX).toBeLessThan(5)
-    expect(b.maxX - b.minX).toBeGreaterThanOrEqual(2.6 - 1e-9)
-    expect(b.maxZ - b.minZ).toBeGreaterThanOrEqual(2.6 - 1e-9)
+    expect(b.maxX - b.minX).toBeCloseTo(5)
+    expect(b.maxZ - b.minZ).toBeCloseTo(5)
+  })
+
+  it('early meteors bounce and roll instead of making holes', () => {
+    const game = new Game(seeded(6))
+    land(game)
+    game['spawnMeteor'](1, 1)
+    for (let t = 0; t < 2; t += FRAME) {
+      game.ball.x = -1
+      game.ball.vx = game.ball.vz = 1
+      game.step(FRAME, 0, 0)
+    }
+    expect(game.pits).toHaveLength(0)
+    expect(game.meteors[0]?.state).toBe('rolling')
   })
 })
 

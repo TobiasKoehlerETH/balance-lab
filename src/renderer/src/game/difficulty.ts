@@ -2,7 +2,13 @@ import type { CoinSpawn } from './Game'
 
 /** Seconds of survival per level. */
 export const LEVEL_DURATION = 13
-export const MAX_LEVEL = 12
+/**
+ * Levels 1-12 add the hazards. After that every level only gets faster and
+ * meaner (overtime), until by level 24, about five minutes in, coins run out
+ * faster than the ball can reach them and the plate soon shrinks to nothing.
+ */
+export const MAX_LEVEL = 24
+const HAZARD_LEVELS = 12
 
 export interface LevelParams {
   /** Multiplier on tilt acceleration — the board gets twitchier */
@@ -17,7 +23,10 @@ export interface LevelParams {
   gustInterval: number | null
   gustStrength: number
   iceInterval: number | null
-  crumbleInterval: number | null
+  /** Extra meteors that punch holes in the plate; null = none */
+  pierceInterval: number | null
+  /** Most holes the plate can have; 0 = meteors bounce off and roll */
+  maxPits: number
   /** Meteors that fall regardless of stillness */
   showerInterval: number | null
   /** Seconds to grab a coin after it lands, before it costs the round */
@@ -55,11 +64,11 @@ export interface LevelIntro {
 const INTROS: Record<number, LevelIntro> = {
   1: { title: 'LEVEL 1', subtitle: 'Grab every coin before its timer runs out.' },
   2: { title: 'WIND', subtitle: 'Gusts incoming · coins get thrown in' },
-  3: { title: 'CRUMBLE', subtitle: 'The platform keeps shrinking · coins roll in' },
+  3: { title: 'HOLES', subtitle: 'Meteors punch through the plate · two coins at once' },
   4: { title: 'ICE', subtitle: 'Slippery patches · gold rushes' },
   5: { title: 'METEOR SHOWER', subtitle: 'Keep moving' },
   6: { title: 'ROCKETS', subtitle: 'Move when the crosshair locks · they blow holes in the plate' },
-  7: { title: 'TWIN COINS', subtitle: 'Two at once. Pick your route.' },
+  7: { title: 'LEVEL 7', subtitle: 'Everything gets harder' },
   8: { title: 'BLACK HOLES', subtitle: 'Don’t get pulled in' },
   9: { title: 'SWEEPER', subtitle: 'Hide in the middle or ride it' },
 }
@@ -74,21 +83,26 @@ export function levelIntro(level: number): LevelIntro {
 
 export function levelParams(level: number): LevelParams {
   const n = level - 1
+  // Levels past the last new hazard
+  const o = Math.max(0, level - HAZARD_LEVELS)
   return {
-    gravityScale: Math.min(1.3, 1 + 0.03 * n),
-    calmAllowance: Math.max(1.6, 3.5 - 0.25 * n),
+    // Level 1 is gentle so anyone can start; the board gets twitchier from there
+    gravityScale: Math.min(1.3, 0.85 + 0.045 * n) + 0.025 * o,
+    calmAllowance: Math.max(1.6, 4.5 - 0.3 * n),
     meteorWarn: Math.max(0.85, 1.3 - 0.05 * n),
-    meteorStrength: Math.min(7, 3.2 + 0.35 * n),
-    gustInterval: level >= 2 ? Math.max(2.2, 6 - 0.5 * (level - 2)) : null,
-    gustStrength: Math.min(9, 3.5 + 0.6 * Math.max(0, level - 2)),
+    meteorStrength: Math.min(7, 2.2 + 0.3 * n),
+    gustInterval: level >= 2 ? Math.max(2.2, 8 - 0.5 * (level - 2)) : null,
+    gustStrength: Math.min(9, 2.4 + 0.5 * Math.max(0, level - 2)),
     iceInterval: level >= 4 ? 11 : null,
-    crumbleInterval: level >= 3 ? Math.max(6, 12 - 1.2 * (level - 3)) : null,
-    showerInterval: level >= 5 ? Math.max(2.5, 8 - (level - 5)) : null,
+    pierceInterval: level >= 3 ? Math.max(3.5, 10 - 0.5 * (level - 3)) : null,
+    maxPits: level >= 3 ? Math.min(10, 1 + Math.floor((level - 1) / 2)) : 0,
+    showerInterval: level >= 5 ? Math.max(1.2, Math.max(2.5, 10 - (level - 5)) - 0.12 * o) : null,
     // Level 1 gets extra time while the player learns the board
-    coinTime: Math.max(2.5, 4.5 - 0.2 * n) + (level === 1 ? 1.5 : 0),
-    maxCoins: level >= 7 ? 2 : 1,
-    coinStagger: Math.max(1.5, 3 - 0.2 * Math.max(0, level - 7)),
-    coinMinDist: 1.1,
+    coinTime: Math.max(0.9, Math.max(2.5, 4.5 - 0.2 * n) - 0.13 * o) + (level === 1 ? 1.5 : 0),
+    // Several coins out at once, each on its own timer: from level 3, and three from level 8
+    maxCoins: level >= 8 ? 3 : level >= 3 ? 2 : 1,
+    coinStagger: Math.max(0.8, 1.8 - 0.1 * Math.max(0, level - 3)),
+    coinMinDist: 1.1 + 0.08 * o,
     coinMaxDist: Math.min(4, 2.2 + 0.2 * n),
     coinSpawns: (['drop', 'toss', 'roll'] as CoinSpawn[]).slice(0, Math.min(3, level)),
     rushInterval: level >= 4 ? 24 : null,
