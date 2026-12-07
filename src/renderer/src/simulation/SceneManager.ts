@@ -578,11 +578,15 @@ export class SceneManager {
     scene.background = this.envMap
     scene.backgroundIntensity = 1
     scene.fog = null
-    this.reflectionCamera.update(this.renderer, scene)
-    scene.background = null
-    scene.fog = fog
-    this.overlay.mesh.visible = true
-    this.sphere.visible = sphereVisible
+    try {
+      this.reflectionCamera.update(this.renderer, scene)
+    } finally {
+      // Always put the scene back, or every later frame renders without fog
+      scene.background = null
+      scene.fog = fog
+      this.overlay.mesh.visible = true
+      this.sphere.visible = sphereVisible
+    }
   }
 
   private confetti(x: number, y: number, z: number, count: number, speed: number): void {
@@ -609,7 +613,7 @@ export class SceneManager {
     if (k > 0.75) this.backdropTarget.multiplyScalar(1 + 0.35 * (k - 0.75) * 4 * (0.5 + 0.5 * Math.sin(elapsed * 2)))
     this.backdrop.lerp(this.backdropTarget, 1 - Math.exp(-dt * 0.8))
     this.renderer.setClearColor(this.backdrop)
-    ;(this.scene.fog as THREE.Fog).color.copy(this.backdrop)
+    if (this.scene.fog) this.scene.fog.color.copy(this.backdrop)
   }
 
   /** Clock ticks for the coin that is about to run out. */

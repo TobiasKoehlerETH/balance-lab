@@ -98,11 +98,10 @@ export default function App() {
   const highScoresRef = useRef<HighScore[]>(highScores)
   const celebrateRef = useRef<(idx: number) => void>(() => {})
 
-  /** Save the pending run under the typed name and start the next round. */
-  const submitName = (typed: string): void => {
-    if (!pending) return
+  /** Put a finished run on the leaderboard under the given name. */
+  const saveRun = (run: HighScore, typed: string): void => {
     const clean = typed.trim().slice(0, MAX_NAME)
-    const entry: HighScore = { ...pending, name: clean || '???' }
+    const entry: HighScore = { ...run, name: clean || '???' }
     const next = [...highScoresRef.current, entry].sort(byCoins).slice(0, MAX_SCORES)
     const idx = next.indexOf(entry)
     highScoresRef.current = next
@@ -113,10 +112,18 @@ export default function App() {
     } catch {
       // ignore
     }
-    setPending(null)
-    sceneRef.current?.resume()
     // A leaderboard run: its row celebrates
     if (idx !== -1) celebrateRef.current(idx)
+  }
+  const saveRunRef = useRef(saveRun)
+  saveRunRef.current = saveRun
+
+  /** Save the pending run under the typed name and start the next round. */
+  const submitName = (typed: string): void => {
+    if (!pending) return
+    saveRun(pending, typed)
+    setPending(null)
+    sceneRef.current?.resume()
   }
 
   // Boot scene
@@ -188,6 +195,12 @@ export default function App() {
           // Ask for a name; the next round waits until it is entered
           const run: HighScore = { coins: e.coins, seconds: e.seconds, level: e.level }
           later(() => {
+            // The next round already started (e.g. a key press in sensor mode
+            // restarts at once): keep the run under the last name, no dialog
+            if (sm.game.phase !== 'recovering') {
+              saveRunRef.current(run, loadName())
+              return
+            }
             sm.pause()
             setPending(run)
           }, NAME_DIALOG_DELAY_MS)
@@ -284,16 +297,31 @@ export default function App() {
 
       {/* After a round: type a name for the leaderboard; Enter saves, Esc skips the name */}
       {pending && (
-        <div className="name-dialog">
+        <div
+          className="name-dialog"
+          // Clicking beside the card must not take the focus off the name field
+          onMouseDown={(ev) => ev.preventDefault()}
+        >
           <div className="name-dialog-card">
             <div className="name-dialog-score"><span className="hud-coin-icon" />{pending.coins}</div>
             <input
               className="name-dialog-input"
-              autoFocus
+              ref={(el) => {
+                // Focus and select the last name once, when the dialog opens
+                if (el && !el.dataset.ready) {
+                  el.dataset.ready = '1'
+                  el.focus()
+                  el.select()
+                }
+              }}
               maxLength={MAX_NAME}
               placeholder="Your name"
               value={name}
-              onFocus={(ev) => ev.currentTarget.select()}
+              // Enter and Esc only work in the field, so never let it lose focus
+              onBlur={(ev) => {
+                const el = ev.currentTarget
+                requestAnimationFrame(() => { if (el.isConnected) el.focus() })
+              }}
               onChange={(ev) => setName(ev.target.value)}
               onKeyDown={(ev) => {
                 ev.stopPropagation()
@@ -320,7 +348,7 @@ export default function App() {
                 i === newScoreIndex ? 'leaderboard-row--new' : '',
               ].filter(Boolean).join(' ')}
             >
-              <span className="leaderboard-rank">#{i + 1}</span>
+              <span className="leaderboard-rank">{i + 1}</span>
               <span className="leaderboard-name">{s ? s.name ?? '???' : ''}</span>
               <span className="leaderboard-score"><span className="leaderboard-coin" />{s ? s.coins : '–'}</span>
             </div>

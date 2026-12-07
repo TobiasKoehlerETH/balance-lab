@@ -383,6 +383,8 @@ export class Game {
 
       case 'recovering':
         this.stepMeteors(dt, rollRad, pitchRad, rollingSpeed)
+        // updateRockets is not running now, so holes cut by late meteors open here
+        for (const p of this.pits) p.age += dt
         if (this.phaseTime >= RECOVER_DURATION) this.reset()
         break
     }
@@ -461,6 +463,7 @@ export class Game {
     this.gust = null
     this.shrink = null
     this.sweeper = null
+    this.rockets = []
     this.emit({
       type: 'roundEnd', seconds: this.roundTime,
       level: this.level, coins: this.coins, cause
@@ -595,7 +598,11 @@ export class Game {
     if (k >= 1) this.shrink = null
     // Holes and coins on the strip that broke away go with it
     this.pits = this.pits.filter((p) => this.inside(p.x, p.z, p.r + 0.05))
-    const lost = this.coinList.filter((c) => !this.inside(c.tx, c.tz, 0.2))
+    this.holes = this.holes.filter((h) => this.inside(h.x, h.z, 0.3))
+    this.ice = this.ice.filter((p) => this.inside(p.x, p.z, 0.2))
+    // A coin rolling in loses the deck under it too, not just its target
+    const lost = this.coinList.filter((c) => !this.inside(c.tx, c.tz, 0.2)
+      || (c.spawn === 'roll' && c.state === 'arriving' && !this.inside(c.x, c.z, 0)))
     if (lost.length) {
       for (const c of lost) this.emit({ type: 'coinLost', id: c.id, x: c.x, z: c.z, bonus: c.bonus })
       this.coinList = this.coinList.filter((c) => !lost.includes(c))
@@ -695,17 +702,24 @@ export class Game {
     const maxDist = bonus ? 9 : this.params.coinMaxDist
     // Early on coins stay well clear of the edges
     const edge = Math.max(0.55, 1.15 - 0.12 * (this.level - 1))
+    // Pick the best of a few random spots. Pits, black holes, meteors and other
+    // coins rule a spot out; the distance from the ball is only a preference, so
+    // on a small plate the coin still lands as far away as the plate allows.
     let best: [number, number] = this.randomPoint(edge)
+    let bestScore = Infinity
     for (let i = 0; i < 24; i++) {
       const p = this.randomPoint(edge)
       const d = Math.hypot(p[0] - this.ball.x, p[1] - this.ball.z)
-      const ok = d > minDist && d < maxDist
-        && this.meteors.every((m) => Math.hypot(p[0] - m.body.x, p[1] - m.body.z) > 0.8)
+      const clear = this.meteors.every((m) => Math.hypot(p[0] - m.body.x, p[1] - m.body.z) > 0.8)
         && this.coinList.every((c) => Math.hypot(p[0] - c.tx, p[1] - c.tz) > 0.8)
         && this.holes.every((h) => Math.hypot(p[0] - h.x, p[1] - h.z) > HOLE_REACH * 0.7)
         && this.clearOfPits(p[0], p[1], 0.55)
-      best = p
-      if (ok) break
+      const score = (clear ? 0 : 100) + Math.max(0, minDist - d) + Math.max(0, d - maxDist)
+      if (score < bestScore) {
+        best = p
+        bestScore = score
+      }
+      if (score === 0) break
     }
     const [tx, tz] = best
 

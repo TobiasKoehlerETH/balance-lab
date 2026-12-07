@@ -129,6 +129,73 @@ describe('game rules', () => {
     expect(events.filter((e) => e.type === 'coinExpired')).toHaveLength(shrinks.length + 1)
     expect(end && end.type === 'roundEnd' && end.cause).toBe('coin')
   })
+  it('a round that ends drops its rockets, and holes cut while dying still open', () => {
+    const game = new Game(seeded(8))
+    land(game)
+    game.roundTime = 40
+    game.step(FRAME, 0, 0)
+    const g = game as unknown as { die(c: string): void; spawnMeteor(x: number, z: number): void }
+    game.rockets.push({ id: 999, state: 'flight', t: 0.2, warn: 1.5, x: 1, z: 1, sx: 3, sz: 3 } as Game['rockets'][number])
+    game.ball.x = game.ball.z = 0
+    g.spawnMeteor(1.5, 0)
+    g.die('fell')
+    expect(game.rockets).toHaveLength(0)
+    for (let t = 0; t < 3; t += FRAME) game.step(FRAME, 0, 0)
+    expect(game.phase).toBe('recovering')
+    expect(game.pits).toHaveLength(1)
+    expect(game.pits[0].age).toBeGreaterThan(PIT_OPEN)
+  })
+
+  it('black holes and ice on a strip that breaks away go with it', () => {
+    const game = new Game(seeded(9))
+    land(game)
+    game.roundTime = 110
+    game.step(FRAME, 0, 0)
+    game.drainEvents()
+    const g = game as unknown as { penalize(): void }
+    game.holes = [{ id: 901, x: game.bounds.maxX - 0.9, z: 0, age: 0, life: 8, pull: 7 }]
+    game.ice = [{ id: 902, x: 0, z: game.bounds.minZ + 0.6, r: 0.5, age: 0 } as Game['ice'][number]]
+    for (let i = 0; i < 3; i++) {
+      g.penalize()
+      for (let t = 0; t < 0.5; t += FRAME) {
+        game.ball.x = game.ball.z = game.ball.vx = game.ball.vz = 0
+        game.step(FRAME, 0, 0)
+      }
+    }
+    // New hazards may spawn meanwhile; the two on the lost strip are gone
+    expect(game.holes.some((h) => h.id === 901)).toBe(false)
+    expect(game.ice.some((p) => p.id === 902)).toBe(false)
+  })
+
+  it('coins on the smallest plate land as far from the ball as the plate allows', () => {
+    const game = new Game(seeded(10))
+    land(game)
+    game.roundTime = 300
+    game.step(FRAME, 0, 0)
+    const g = game as unknown as { penalize(): void; spawnCoin(s: string, bonus: boolean): void }
+    for (let i = 0; i < 5; i++) {
+      g.penalize()
+      for (let t = 0; t < 0.5; t += FRAME) {
+        game.ball.x = game.ball.z = game.ball.vx = game.ball.vz = 0
+        game.coinList = []
+        game.meteors = []
+        game.step(FRAME, 0, 0)
+      }
+    }
+    expect(game.bounds.maxX - game.bounds.minX).toBeCloseTo(MIN_SPAN)
+    game.ball.x = 0.3
+    game.ball.z = 0.2
+    let nearest = Infinity
+    for (let i = 0; i < 30; i++) {
+      game.coinList = []
+      g.spawnCoin('drop', false)
+      const c = game.coinList[0]
+      nearest = Math.min(nearest, Math.hypot(c.tx - 0.3, c.tz - 0.2))
+    }
+    // Before the fix, most coins landed within 0.4 of the ball
+    expect(nearest).toBeGreaterThan(0.6)
+  })
+
   it('a missed gold-rush coin costs nothing', () => {
     const game = new Game(seeded(7))
     land(game)
