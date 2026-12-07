@@ -9,11 +9,12 @@ import { CoinViews } from './coin-view'
 import { HazardViews } from './hazard-view'
 import { RocketViews } from './rocket-view'
 import {
-  Game, GameEvent, Bounds, Side, Phase, Pit,
-  BALL_RADIUS, METEOR_RADIUS, FALL_MARGIN, PLATFORM_HALF, PIT_OPEN, BLAST_RADIUS,
-  DROP_DURATION, SINK_DURATION, ICE_FADE, ICE_LIFE, CRUMBLE_WARN, METEOR_LIFE, GUST_WARN, GUST_BLOW
+  Game, GameEvent, Bounds, Phase, Pit,
+  BALL_RADIUS, METEOR_RADIUS, FALL_MARGIN, PLATFORM_HALF, PIT_OPEN, PIT_RADIUS, BLAST_RADIUS,
+  DROP_DURATION, SINK_DURATION, ICE_FADE, ICE_LIFE, METEOR_LIFE, GUST_WARN, GUST_BLOW
 } from '../game/Game'
 import { Bot } from '../game/bot'
+import { LEVEL_DURATION, MAX_LEVEL } from '../game/difficulty'
 
 const PLATFORM_H = 0.08
 const DECK_TOP = PLATFORM_H / 2
@@ -51,6 +52,12 @@ const CONFETTI = [
   new THREE.Color(0.6, 2.2, 0.6), new THREE.Color(2.4, 0.9, 0.3)
 ]
 const REFLECTION_SIZE = 128
+/**
+ * The dark backdrop drifts warmer as the round gets harder: near-black, navy,
+ * purple, wine, and finally a smouldering ember red when nobody can keep up.
+ */
+const BACKDROP = [0x060608, 0x070a18, 0x10081a, 0x1a0712, 0x2a0806].map((h) => new THREE.Color(h))
+const BACKDROP_SPAN = LEVEL_DURATION * MAX_LEVEL
 /** Mid-grey plate: lighter than the dark background, a step darker than the steel ball */
 const DECK_COLOR = 0x555c67
 
@@ -169,7 +176,6 @@ export class SceneManager {
   private ballRig = new THREE.Group()
   private fovKick = 0
   private rocketViews: RocketViews
-  private crumbleStrip!: THREE.Mesh
   private sphere!: THREE.Mesh
   private shadowBlob!: THREE.Mesh
   private coinViews: CoinViews
@@ -208,6 +214,8 @@ export class SceneManager {
   // Feedback state
   private shake = 0
   private flash = 0
+  private readonly backdrop = BACKDROP[0].clone()
+  private readonly backdropTarget = new THREE.Color()
   private joltTime = 10
   private joltAmp = 0
   private joltDirX = 0
@@ -222,6 +230,9 @@ export class SceneManager {
   }
   /** Who is playing the current round; autopilot rounds don't count for scores */
   private roundMode: ControlMode = 'autopilot'
+
+  /** While set, the game clock stands still (the scene keeps rendering) */
+  private paused = false
 
   onFrame?: (hud: HudSnapshot) => void
   onEvent?: (event: GameEvent, mode: ControlMode) => void
@@ -254,6 +265,17 @@ export class SceneManager {
       (window as unknown as { __balanceLab: SceneManager }).__balanceLab = this
     }
     this.animate()
+  }
+
+  /** Freeze the round, e.g. while a player types their name after dying. */
+  pause(): void {
+    this.paused = true
+  }
+
+  resume(): void {
+    this.paused = false
+    // Typing a name is not idling: don't hand the next round to the demo bot
+    this.input.lastManualInput = performance.now()
   }
 
   setSensorConnected(connected: boolean): void {
@@ -349,12 +371,6 @@ export class SceneManager {
     this.platform.add(this.deck)
     this.syncDeck()
 
-    this.crumbleStrip = new THREE.Mesh(this.unitBox, new THREE.MeshBasicMaterial({
-      color: new THREE.Color(1.6, 0.2, 0.1), transparent: true, opacity: 0, depthWrite: false,
-      blending: THREE.AdditiveBlending
-    }))
-    this.crumbleStrip.visible = false
-    this.platform.add(this.crumbleStrip)
 
     // Ball
     const sphereGeo = new THREE.SphereGeometry(BALL_RADIUS, 48, 32)
@@ -412,16 +428,6 @@ export class SceneManager {
     this.deck.geometry = geo
     this.deckEdges.geometry.dispose()
     this.deckEdges.geometry = new THREE.EdgesGeometry(geo, 30)
-  }
-
-  /** Box covering the strip of deck that a crumble on `side` removes. */
-  private stripRect(b: Bounds, side: Side, depth: number): { x: number; z: number; w: number; d: number } {
-    switch (side) {
-      case 'minX': return { x: b.minX + depth / 2, z: (b.minZ + b.maxZ) / 2, w: depth, d: b.maxZ - b.minZ }
-      case 'maxX': return { x: b.maxX - depth / 2, z: (b.minZ + b.maxZ) / 2, w: depth, d: b.maxZ - b.minZ }
-      case 'minZ': return { x: (b.minX + b.maxX) / 2, z: b.minZ + depth / 2, w: b.maxX - b.minX, d: depth }
-      case 'maxZ': return { x: (b.minX + b.maxX) / 2, z: b.maxZ - depth / 2, w: b.maxX - b.minX, d: depth }
-    }
   }
 
   private readonly handleResize = (): void => {
@@ -486,9 +492,11 @@ export class SceneManager {
     const roll = this.input.roll
     const pitch = this.input.pitch
 
-    game.step(dt, roll, pitch, this.rollingSpeed)
-    const events = game.drainEvents()
-    for (const e of events) this.handleEvent(e)
+    if (!this.paused) {
+      game.step(dt, roll, pitch, this.rollingSpeed)
+      const events = game.drainEvents()
+      for (const e of events) this.handleEvent(e)
+    }
 
     // Visual-only jolt after impacts: a damped wobble on top of the real tilt
     this.joltTime += dt
@@ -506,7 +514,7 @@ export class SceneManager {
     this.tickCoins(dt)
     this.syncMeteors(dt)
     this.syncIce()
-    this.syncCrumble(dt, elapsed)
+    this.syncChunks(dt)
     this.syncWind()
 
     this.particles.update(dt)
@@ -535,6 +543,7 @@ export class SceneManager {
     u.uFlash.value = this.flash
     u.uDanger.value = game.phase === 'playing' ? this.edgeDanger() : 0
 
+    this.syncBackdrop(dt, elapsed)
     this.updateReflection()
     this.renderer.render(this.scene, this.camera)
 
@@ -587,6 +596,20 @@ export class SceneManager {
     const d = Math.hypot(x, z) || 1
     this.joltDirX = -x / d
     this.joltDirZ = z / d
+  }
+
+  /** Ease the backdrop toward the colour for how far into the round we are. */
+  private syncBackdrop(dt: number, elapsed: number): void {
+    const game = this.game
+    const k = game.phase === 'dropping' ? 0 : Math.min(1, game.roundTime / BACKDROP_SPAN)
+    const f = k * (BACKDROP.length - 1)
+    const i = Math.min(BACKDROP.length - 2, Math.floor(f))
+    this.backdropTarget.copy(BACKDROP[i]).lerp(BACKDROP[i + 1], f - i)
+    // In the last stretch it throbs, slowly, like embers
+    if (k > 0.75) this.backdropTarget.multiplyScalar(1 + 0.35 * (k - 0.75) * 4 * (0.5 + 0.5 * Math.sin(elapsed * 2)))
+    this.backdrop.lerp(this.backdropTarget, 1 - Math.exp(-dt * 0.8))
+    this.renderer.setClearColor(this.backdrop)
+    ;(this.scene.fog as THREE.Fog).color.copy(this.backdrop)
   }
 
   /** Clock ticks for the coin that is about to run out. */
@@ -643,6 +666,8 @@ export class SceneManager {
       case 'roundEnd':
         if (e.cause === 'fell') this.sfx.fall()
         if (e.cause === 'pit') this.sfx.pitFall()
+        // Out of plate to shrink: the ball itself bursts
+        if (e.cause === 'coin') this.particles.burst(this.game.ball.x, SPHERE_Y, this.game.ball.z, 70, 3.0, SPARK, 0.9)
         break
       case 'levelUp':
         if (e.level > 1) {
@@ -666,12 +691,16 @@ export class SceneManager {
       case 'coinLost':
         if (e.bonus) this.particles.burst(e.x, DECK_TOP + 0.2, e.z, 8, 0.6, DUST, 0.5)
         break
+      case 'shrink':
+        // Penalty: every edge breaks off and drops away
+        this.sfx.plateBreak()
+        this.spawnEdgeDebris(e.from, e.to)
+        this.shake = Math.max(this.shake, 0.45)
+        break
       case 'coinExpired':
         this.sfx.coinExpired()
         this.particles.burst(e.x, DECK_TOP + 0.2, e.z, 60, 2.6, SPARK, 0.9)
-        this.particles.burst(this.game.ball.x, SPHERE_Y, this.game.ball.z, 70, 3.0, SPARK, 0.9)
-        this.shake = Math.max(this.shake, 0.6)
-        this.flash = Math.max(this.flash, 0.5)
+        this.flash = Math.max(this.flash, 0.35)
         break
       case 'rush':
         this.sfx.rush()
@@ -707,6 +736,12 @@ export class SceneManager {
         this.particles.burst(e.x, DECK_TOP + 0.05, e.z, 40, 1.6 * k, DUST, 1.2, 0.5)
         this.particles.burst(e.x, DECK_TOP + 0.1, e.z, 40, 2.2 * k, FIRE, 0.6, 0.3)
         this.rocketViews.shockwave(e.x, e.z, 1.5, BLAST_RING)
+        if (e.pit) {
+          // Punched straight through: the broken plate drops with it
+          this.sfx.plateBreak()
+          this.spawnSinkDebris(e.x, e.z, PIT_RADIUS)
+          this.particles.burst(e.x, DECK_TOP - 0.1, e.z, 40, 1.4, FIRE, 0.6, 1)
+        }
         this.shake = Math.max(this.shake, 0.55 * Math.min(1.4, k))
         this.flash = Math.max(this.flash, 0.2)
         // Tip the board toward the impact point
@@ -738,14 +773,6 @@ export class SceneManager {
         this.jolt(e.x, e.z, 0.05)
         break
       }
-      case 'crumbleWarn':
-        this.sfx.crumbleWarn()
-        break
-      case 'crumble':
-        this.sfx.crumble()
-        this.shake = Math.max(this.shake, 0.35)
-        this.spawnChunks(e.from, e.side)
-        break
       case 'ice':
         this.addIce(e.id, e.x, e.z, e.r)
         break
@@ -1019,22 +1046,8 @@ export class SceneManager {
     }
   }
 
-  private syncCrumble(dt: number, elapsed: number): void {
-    const c = this.game.crumble
-    this.crumbleStrip.visible = !!c
-    if (c) {
-      const r = this.stripRect(this.game.bounds, c.side, 0.4)
-      this.crumbleStrip.position.set(r.x, 0.002, r.z)
-      this.crumbleStrip.scale.set(r.w, PLATFORM_H * 1.15, r.d)
-      const p = c.t / CRUMBLE_WARN
-      const mat = this.crumbleStrip.material as THREE.MeshBasicMaterial
-      mat.opacity = 0.15 + 0.35 * p * (0.5 + 0.5 * Math.sin(elapsed * (8 + 20 * p)))
-      if (Math.random() < 0.3 * p) {
-        this.particles.emit(r.x + (Math.random() - 0.5) * r.w, DECK_TOP, r.z + (Math.random() - 0.5) * r.d,
-          0, 0.4, 0, DUST, 0.5, -0.2)
-      }
-    }
-
+  /** Broken bits of plate tumbling away. */
+  private syncChunks(dt: number): void {
     if (this.chunks.length === 0) return
     for (const ch of this.chunks) {
       ch.age += dt
@@ -1052,29 +1065,59 @@ export class SceneManager {
     }
   }
 
-  private spawnChunks(from: Bounds, side: Side): void {
-    const r = this.stripRect(from, side, 0.4)
-    const alongX = side === 'minZ' || side === 'maxZ'
-    const length = alongX ? r.w : r.d
-    const pieces = 6
-    const outX = side === 'minX' ? -1 : side === 'maxX' ? 1 : 0
-    const outZ = side === 'minZ' ? -1 : side === 'maxZ' ? 1 : 0
-    for (let i = 0; i < pieces; i++) {
-      const offset = -length / 2 + (i + 0.5) * (length / pieces)
+  /** The rim that a shrink penalty breaks off, falling away in pieces on all four sides. */
+  private spawnEdgeDebris(from: Bounds, to: Bounds): void {
+    const step = to.minX - from.minX
+    const sides: [number, number, number, number, boolean][] = [
+      // centre x, centre z, outward x, outward z, runs along x
+      [(from.minX + from.maxX) / 2, from.minZ + step / 2, 0, -1, true],
+      [(from.minX + from.maxX) / 2, from.maxZ - step / 2, 0, 1, true],
+      [from.minX + step / 2, (from.minZ + from.maxZ) / 2, -1, 0, false],
+      [from.maxX - step / 2, (from.minZ + from.maxZ) / 2, 1, 0, false]
+    ]
+    const length = from.maxX - from.minX
+    const pieces = 5
+    for (const [cx, cz, ox, oz, alongX] of sides) {
+      for (let i = 0; i < pieces; i++) {
+        const offset = -length / 2 + (i + 0.5) * (length / pieces)
+        const mesh = new THREE.Mesh(this.unitBox, this.chunkMat)
+        mesh.scale.set(alongX ? length / pieces * 0.95 : step, PLATFORM_H, alongX ? step : length / pieces * 0.95)
+        mesh.position.set(cx + (alongX ? offset : 0), 0, cz + (alongX ? 0 : offset))
+        this.platform.add(mesh)
+        this.chunks.push({
+          mesh,
+          vx: ox * (0.5 + Math.random() * 0.8) + (Math.random() - 0.5) * 0.3,
+          vy: Math.random() * 1.2,
+          vz: oz * (0.5 + Math.random() * 0.8) + (Math.random() - 0.5) * 0.3,
+          spinX: (Math.random() - 0.5) * 7,
+          spinZ: (Math.random() - 0.5) * 7,
+          age: 0
+        })
+        this.particles.burst(mesh.position.x, DECK_TOP, mesh.position.z, 4, 0.8, DUST, 0.7, 0.3)
+      }
+    }
+  }
+
+  /** The broken disc of plate drops through the new hole in pieces. */
+  private spawnSinkDebris(x: number, z: number, r: number): void {
+    for (let i = 0; i < 7; i++) {
+      const a = (i / 7) * Math.PI * 2 + Math.random() * 0.4
+      const d = r * (0.25 + 0.5 * Math.random())
       const mesh = new THREE.Mesh(this.unitBox, this.chunkMat)
-      mesh.scale.set(alongX ? length / pieces * 0.96 : r.w, PLATFORM_H, alongX ? r.d : length / pieces * 0.96)
-      mesh.position.set(r.x + (alongX ? offset : 0), 0, r.z + (alongX ? 0 : offset))
+      const size = r * (0.45 + 0.3 * Math.random())
+      mesh.scale.set(size, PLATFORM_H, size * (0.6 + 0.5 * Math.random()))
+      mesh.position.set(x + Math.cos(a) * d, 0, z + Math.sin(a) * d)
+      mesh.rotation.y = Math.random() * Math.PI
       this.platform.add(mesh)
       this.chunks.push({
         mesh,
-        vx: outX * (0.4 + Math.random() * 0.6) + (Math.random() - 0.5) * 0.3,
-        vy: Math.random() * 0.8,
-        vz: outZ * (0.4 + Math.random() * 0.6) + (Math.random() - 0.5) * 0.3,
-        spinX: (Math.random() - 0.5) * 6,
-        spinZ: (Math.random() - 0.5) * 6,
+        vx: Math.cos(a) * 0.3,
+        vy: -0.5 - Math.random(),
+        vz: Math.sin(a) * 0.3,
+        spinX: (Math.random() - 0.5) * 8,
+        spinZ: (Math.random() - 0.5) * 8,
         age: 0
       })
-      this.particles.burst(mesh.position.x, DECK_TOP, mesh.position.z, 6, 0.8, DUST, 0.8, 0.3)
     }
   }
 

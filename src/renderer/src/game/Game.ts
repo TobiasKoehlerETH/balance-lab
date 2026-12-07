@@ -24,7 +24,6 @@ export const SWEEP_HALF_W = 0.06
 export const SWEEP_FADE = 0.5
 export const DROP_DURATION = 0.55
 export const RECOVER_DURATION = 4.0
-export const CRUMBLE_WARN = 2.0
 export const GUST_WARN = 0.9
 export const GUST_BLOW = 0.7
 export const METEOR_LIFE = 6
@@ -37,9 +36,12 @@ export const PIT_RADIUS = 0.33
 /** Seconds a freshly blown pit takes to open fully */
 export const PIT_OPEN = 0.3
 export const ICE_FADE = 0.4
+/** Missed coin penalty: every edge moves in this far, over SHRINK_TIME seconds */
+export const SHRINK_STEP = 0.3
+export const SHRINK_TIME = 0.4
+/** A miss that would leave the plate narrower than this ends the round */
+export const MIN_SPAN = 2.0
 
-const MIN_PLATFORM_SPAN = 2.4
-const CRUMBLE_STEP = 0.4
 const COIN_RESPAWN = 0.5
 const RUSH_COINS = 6
 const RUSH_GAP = 0.3
@@ -49,7 +51,6 @@ const CALM_SPEED = 0.55        // ball slower than this counts as "too comfortab
 const CALM_GRACE = 2           // seconds after landing before stillness is tracked
 const IMPACT_RADIUS = 1.6
 export const BLAST_RADIUS = 1.2
-const MAX_PITS = 4
 const ROCKET_RANGE = 6
 const OFF_EDGE_DURATION = 2
 export const ICE_LIFE = 9
@@ -62,7 +63,6 @@ const ICE_SURFACE: Surface = { accelScale: 1.4, friction: 0.9995 }
 const METEOR_ENV: PhysicsEnv = { ax: 0, az: 0, gravityScale: 0.7, friction: 0.985 }
 
 export type Phase = 'dropping' | 'playing' | 'recovering'
-export type Side = 'minX' | 'maxX' | 'minZ' | 'maxZ'
 
 export interface Bounds {
   minX: number
@@ -166,11 +166,6 @@ export interface IcePatch {
   age: number
 }
 
-export interface Crumble {
-  side: Side
-  t: number
-}
-
 export type DeathCause = 'fell' | 'coin' | 'hole' | 'pit'
 
 export type GameEvent =
@@ -183,6 +178,8 @@ export type GameEvent =
   | { type: 'coin'; id: number; x: number; z: number; coins: number; bonus: boolean }
   | { type: 'coinLost'; id: number; x: number; z: number; bonus: boolean }
   | { type: 'coinExpired'; id: number; x: number; z: number }
+  /** Penalty for a missed coin: the plate shrinks fast from every edge */
+  | { type: 'shrink'; from: Bounds; to: Bounds }
   | { type: 'rush' }
   | { type: 'holeOpen'; id: number; x: number; z: number }
   | { type: 'sweepWarn' }
@@ -190,13 +187,12 @@ export type GameEvent =
   | { type: 'gustWarn'; dirX: number; dirZ: number }
   | { type: 'gust'; dirX: number; dirZ: number; strength: number }
   | { type: 'meteorWarn'; id: number; x: number; z: number; warn: number }
-  | { type: 'meteorImpact'; id: number; x: number; z: number; strength: number; hitBall: boolean }
+  /** pit: the meteor punched through the plate, leaving a hole, and fell on down */
+  | { type: 'meteorImpact'; id: number; x: number; z: number; strength: number; hitBall: boolean; pit: boolean }
   | { type: 'rocketLock'; id: number }
   | { type: 'rocketLaunch'; id: number; sx: number; sz: number; x: number; z: number }
   | { type: 'rocketBlast'; id: number; x: number; z: number; strength: number; pit: boolean }
   | { type: 'bump'; x: number; z: number; speed: number }
-  | { type: 'crumbleWarn'; side: Side }
-  | { type: 'crumble'; side: Side; from: Bounds; to: Bounds }
   | { type: 'ice'; id: number; x: number; z: number; r: number }
 
 const NO_EVENTS: GameEvent[] = []
@@ -255,6 +251,8 @@ export class Game {
   coinList: Coin[] = []
   /** The coin that ran out and ended the round, for the death animation */
   expiredCoin: Coin | null = null
+  /** Running shrink penalty, if any */
+  shrink: { t: number; from: Bounds; to: Bounds } | null = null
   deathCause: DeathCause = 'fell'
   holes: Hole[] = []
   sweeper: Sweeper | null = null
@@ -267,7 +265,6 @@ export class Game {
   deathPit: Pit | null = null
   gust: Gust | null = null
   ice: IcePatch[] = []
-  crumble: Crumble | null = null
   /** Ball velocity when it left the platform, for the fly-off animation */
   fallVx = 0
   fallVz = 0
@@ -275,7 +272,7 @@ export class Game {
   private coinCooldown = 0
   private nextGust = 0
   private nextIce = 0
-  private nextCrumble = 0
+  private nextPierce = 0
   private nextShower = 0
   private nextRocket = 0
   private nextHole = 0
@@ -305,6 +302,7 @@ export class Game {
     this.coins = 0
     this.coinList = []
     this.expiredCoin = null
+    this.shrink = null
     this.deathCause = 'fell'
     this.coinCooldown = 0.3
     this.holes = []
@@ -322,10 +320,9 @@ export class Game {
     this.nextRocket = 2
     this.gust = null
     this.ice = []
-    this.crumble = null
     this.nextGust = 1.5
     this.nextIce = 1.5
-    this.nextCrumble = 3
+    this.nextPierce = 2
     this.nextShower = 2
   }
 
@@ -422,7 +419,8 @@ export class Game {
 
     this.updateGust(simDt)
     this.updateIce(simDt)
-    this.updateCrumble(simDt)
+    this.updatePiercers(simDt)
+    this.updateShrink(simDt)
     this.updateShower(simDt)
     this.updateRockets(simDt)
     this.updateCoins(simDt)
@@ -461,7 +459,7 @@ export class Game {
     this.phase = 'recovering'
     this.phaseTime = 0
     this.gust = null
-    this.crumble = null
+    this.shrink = null
     this.sweeper = null
     this.emit({
       type: 'roundEnd', seconds: this.roundTime,
@@ -535,43 +533,84 @@ export class Game {
     this.emit({ type: 'ice', id: patch.id, x, z, r })
   }
 
-  private updateCrumble(simDt: number): void {
-    const c = this.crumble
-    if (c) {
-      c.t += simDt
-      if (c.t >= CRUMBLE_WARN) {
-        const from = { ...this.bounds }
-        const sign = c.side === 'minX' || c.side === 'minZ' ? 1 : -1
-        this.bounds[c.side] += sign * CRUMBLE_STEP
-        this.crumble = null
-        this.emit({ type: 'crumble', side: c.side, from, to: { ...this.bounds } })
-        this.pits = this.pits.filter((p) => this.inside(p.x, p.z, p.r * 0.5))
-        // Coins on the strip that fell away go with it: no penalty, a new one drops
-        const lost = this.coinList.filter((co) => !this.inside(co.tx, co.tz, 0.2))
-        if (lost.length) {
-          for (const co of lost) this.emit({ type: 'coinLost', id: co.id, x: co.x, z: co.z, bonus: co.bonus })
-          this.coinList = this.coinList.filter((co) => !lost.includes(co))
-          this.coinCooldown = Math.min(this.coinCooldown, COIN_RESPAWN)
-        }
+  /**
+   * From level 3, extra meteors keep coming down near the ball. Each one that hits
+   * open plate punches a hole through it (see impact), so the board fills with holes.
+   */
+  private updatePiercers(simDt: number): void {
+    const interval = this.params.pierceInterval
+    if (interval === null) return
+    this.nextPierce -= simDt
+    if (this.nextPierce > 0) return
+    this.nextPierce = interval * (0.75 + 0.5 * this.rng())
+    if (this.pits.length >= this.params.maxPits) return
+    let best: [number, number] | null = null
+    for (let i = 0; i < 30; i++) {
+      const p = this.randomPoint(PIT_RADIUS + 0.2)
+      const d = Math.hypot(p[0] - this.ball.x, p[1] - this.ball.z)
+      if (d > 1.2 && d < 2.8 && this.pitFits(p[0], p[1])) {
+        best = p
+        break
       }
+    }
+    if (best) this.spawnMeteor(best[0], best[1])
+  }
+
+  /** Room for a new hole here: inside the plate, clear of the others, and under the cap. */
+  private pitFits(x: number, z: number): boolean {
+    return this.pits.length < this.params.maxPits
+      && this.inside(x, z, PIT_RADIUS + 0.15)
+      && this.clearOfPits(x, z, PIT_RADIUS + 0.3)
+  }
+
+  /** A coin ran out: the plate shrinks fast from every edge. Too small already, and the round is over. */
+  private penalize(): void {
+    const target = this.shrink ? this.shrink.to : this.bounds
+    const to: Bounds = {
+      minX: target.minX + SHRINK_STEP, maxX: target.maxX - SHRINK_STEP,
+      minZ: target.minZ + SHRINK_STEP, maxZ: target.maxZ - SHRINK_STEP
+    }
+    this.coinCooldown = COIN_RESPAWN
+    if (to.maxX - to.minX < MIN_SPAN - 1e-9) {
+      this.fallVx = 0
+      this.fallVz = 0
+      this.die('coin')
       return
     }
+    this.shrink = { t: 0, from: { ...this.bounds }, to }
+    this.emit({ type: 'shrink', from: { ...this.bounds }, to: { ...to } })
+  }
 
-    const interval = this.params.crumbleInterval
-    if (interval === null) return
-    this.nextCrumble -= simDt
-    if (this.nextCrumble > 0) return
-    this.nextCrumble = interval
-
+  private updateShrink(simDt: number): void {
+    const s = this.shrink
+    if (!s) return
+    s.t += simDt
+    const k = Math.min(1, s.t / SHRINK_TIME)
+    const e = 1 - (1 - k) * (1 - k)
     const b = this.bounds
-    const sides: Side[] = []
-    if (b.maxX - b.minX - CRUMBLE_STEP >= MIN_PLATFORM_SPAN) sides.push('minX', 'maxX')
-    if (b.maxZ - b.minZ - CRUMBLE_STEP >= MIN_PLATFORM_SPAN) sides.push('minZ', 'maxZ')
-    if (sides.length === 0) return
+    b.minX = s.from.minX + (s.to.minX - s.from.minX) * e
+    b.maxX = s.from.maxX + (s.to.maxX - s.from.maxX) * e
+    b.minZ = s.from.minZ + (s.to.minZ - s.from.minZ) * e
+    b.maxZ = s.from.maxZ + (s.to.maxZ - s.from.maxZ) * e
+    if (k >= 1) this.shrink = null
+    // Holes and coins on the strip that broke away go with it
+    this.pits = this.pits.filter((p) => this.inside(p.x, p.z, p.r + 0.05))
+    const lost = this.coinList.filter((c) => !this.inside(c.tx, c.tz, 0.2))
+    if (lost.length) {
+      for (const c of lost) this.emit({ type: 'coinLost', id: c.id, x: c.x, z: c.z, bonus: c.bonus })
+      this.coinList = this.coinList.filter((c) => !lost.includes(c))
+    }
+  }
 
-    const side = sides[Math.floor(this.rng() * sides.length)]
-    this.crumble = { side, t: 0 }
-    this.emit({ type: 'crumbleWarn', side })
+  /** Cut a hole in the plate. A coin lying there drops through it, at no cost. */
+  private openPit(id: number, x: number, z: number, r: number): void {
+    this.pits.push({ id, x, z, r, age: 0 })
+    const lost = this.coinList.filter((c) => Math.hypot(c.tx - x, c.tz - z) < r + 0.1)
+    if (lost.length) {
+      for (const c of lost) this.emit({ type: 'coinLost', id: c.id, x: c.x, z: c.z, bonus: c.bonus })
+      this.coinList = this.coinList.filter((c) => !lost.includes(c))
+      if (this.realCoins === 0) this.coinCooldown = Math.min(this.coinCooldown, COIN_RESPAWN)
+    }
   }
 
   private updateShower(simDt: number): void {
@@ -617,9 +656,7 @@ export class Game {
         }
         this.expiredCoin = c
         this.emit({ type: 'coinExpired', id: c.id, x: c.x, z: c.z })
-        this.fallVx = 0
-        this.fallVz = 0
-        this.die('coin')
+        this.penalize()
         return
       }
     }
@@ -656,16 +693,17 @@ export class Game {
     // Away from the ball so collecting it means travelling, but within reach
     const minDist = bonus ? 0.6 : this.params.coinMinDist
     const maxDist = bonus ? 9 : this.params.coinMaxDist
-    let best: [number, number] = this.randomPoint(0.55)
+    // Early on coins stay well clear of the edges
+    const edge = Math.max(0.55, 1.15 - 0.12 * (this.level - 1))
+    let best: [number, number] = this.randomPoint(edge)
     for (let i = 0; i < 24; i++) {
-      const p = this.randomPoint(0.55)
+      const p = this.randomPoint(edge)
       const d = Math.hypot(p[0] - this.ball.x, p[1] - this.ball.z)
       const ok = d > minDist && d < maxDist
         && this.meteors.every((m) => Math.hypot(p[0] - m.body.x, p[1] - m.body.z) > 0.8)
         && this.coinList.every((c) => Math.hypot(p[0] - c.tx, p[1] - c.tz) > 0.8)
         && this.holes.every((h) => Math.hypot(p[0] - h.x, p[1] - h.z) > HOLE_REACH * 0.7)
         && this.clearOfPits(p[0], p[1], 0.55)
-        && this.awayFromCrumble(p[0], p[1])
       best = p
       if (ok) break
     }
@@ -701,15 +739,6 @@ export class Game {
     }
     this.coinList.push(coin)
     this.emit({ type: 'coinSpawn', id: coin.id, spawn, x: tx, z: tz, bonus })
-  }
-
-  private awayFromCrumble(x: number, z: number): boolean {
-    const c = this.crumble
-    if (!c) return true
-    const b = this.bounds
-    const edge = c.side === 'minX' ? x - b.minX : c.side === 'maxX' ? b.maxX - x
-      : c.side === 'minZ' ? z - b.minZ : b.maxZ - z
-    return edge > 0.9
   }
 
   private collectCoins(): void {
@@ -960,19 +989,8 @@ export class Game {
     }
 
     // Blow a hole through the plate, unless one is already there
-    const pit = this.pits.length < MAX_PITS
-      && this.inside(r.x, r.z, PIT_RADIUS + 0.15)
-      && this.pits.every((p) => Math.hypot(p.x - r.x, p.z - r.z) > p.r + PIT_RADIUS + 0.3)
-    if (pit) {
-      this.pits.push({ id: this.nextId++, x: r.x, z: r.z, r: PIT_RADIUS, age: 0 })
-      // A coin sitting where the hole opens drops through it: no penalty
-      const lost = this.coinList.filter((c) => Math.hypot(c.tx - r.x, c.tz - r.z) < PIT_RADIUS + 0.1)
-      if (lost.length) {
-        for (const c of lost) this.emit({ type: 'coinLost', id: c.id, x: c.x, z: c.z, bonus: c.bonus })
-        this.coinList = this.coinList.filter((c) => !lost.includes(c))
-        if (this.realCoins === 0) this.coinCooldown = Math.min(this.coinCooldown, COIN_RESPAWN)
-      }
-    }
+    const pit = this.pitFits(r.x, r.z)
+    if (pit) this.openPit(this.nextId++, r.x, r.z, PIT_RADIUS)
     this.emit({ type: 'rocketBlast', id: r.id, x: r.x, z: r.z, strength, pit })
   }
 
@@ -1052,9 +1070,12 @@ export class Game {
       }
     }
 
+    // From level 3 the rock punches straight through the plate and keeps falling
+    const pit = this.pitFits(m.body.x, m.body.z)
+    if (pit) this.openPit(this.nextId++, m.body.x, m.body.z, PIT_RADIUS)
     this.emit({
       type: 'meteorImpact', id: m.id, x: m.body.x, z: m.body.z, strength,
-      hitBall: d < BALL_RADIUS + METEOR_RADIUS + 0.1
+      hitBall: d < BALL_RADIUS + METEOR_RADIUS + 0.1, pit
     })
   }
 
@@ -1068,9 +1089,12 @@ export class Game {
       switch (m.state) {
         case 'incoming':
           if (m.t >= m.warn) {
+            const pits = this.pits.length
             this.impact(m)
-            m.state = 'rolling'
+            // Went through the plate: fall on down the new hole instead of rolling
+            m.state = this.pits.length > pits ? 'falling' : 'rolling'
             m.t = 0
+            if (m.state === 'falling') m.body.vx = m.body.vz = 0
           }
           break
 

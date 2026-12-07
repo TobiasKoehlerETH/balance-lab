@@ -56,27 +56,30 @@ bar under it, and the best runs top left. Hazards announce themselves on the
 board, not in words.
 
 - **Coins** — gold coins arrive on the board and must be collected before the
-  ring around them runs out (6 s on level 1, then 4.3 s down to 2.5 s). A missed
-  coin ends the round. Coins are **dropped** from the sky, **tossed** in from
+  ring around them runs out (6 s on level 1, then shorter and shorter). A missed
+  coin breaks a strip off every edge of the plate: it shrinks fast. When it is
+  too small to shrink again, the next miss ends the round. Coins are **dropped** from the sky, **tossed** in from
   beyond the edge, or **rolled** in across the deck, unlocked level by level.
 - **Gold rush** — from level 4, a burst of silver bonus coins. Missing those
   costs nothing.
 - **Too still?** — a ball that sits still fills the stillness bar; when it is
-  full, a meteor streaks in on it. The impact blasts the ball away and the rock
-  stays on the board as an obstacle for a few seconds. Keep moving.
-- **Levels** — every 13 s the game gets harder and adds a hazard:
+  full, a meteor streaks in on it. The impact blasts the ball away. On levels 1
+  and 2 the rock stays on the board as an obstacle for a few seconds; from
+  level 3 it punches straight through the plate and leaves a hole. Keep moving.
+- **Levels** — level 1 is gentle. Every 13 s the game gets harder and adds a hazard:
   1. Coins and the stillness meteor
   2. **Wind** — gusts, telegraphed by an arrow on the deck
-  3. **Crumble** — edges glow red, then break off and shrink the platform
+  3. **Holes** — extra meteors land near the ball and punch holes through the
+     plate; the ball falls through any hole it rolls into
   4. **Ice** — slippery patches where the ball slides instead of rolls
   5. **Meteor shower** — meteors fall whether you are still or not
   6. **Rockets** — a crosshair hunts the ball, then locks; move before it
-     lands. Each blast kicks the ball and punches a hole through the plate,
-     and the ball falls through any hole it rolls into
+     lands. Each blast kicks the ball and punches another hole
   7. **Twin coins** — two coins out at once, each with its own timer
   8. **Black holes** — they pull the ball in; touch the core and it is gone
   9. **Sweeper** — a laser arm sweeps the board; hide in the green hub or ride it
-  10+. Everything faster, stronger and more often
+  10+. Everything faster, stronger and more often. From level 13 the coin
+     timer keeps shrinking until, around five minutes in, nobody can keep up
 - **Score** — the number of coins collected, nothing else. The top three runs
   are kept between sessions.
 

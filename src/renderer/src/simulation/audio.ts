@@ -167,11 +167,8 @@ export class Sfx {
     this.tone(180, 90, 0.12, 'square', Math.min(0.2, speed * 0.05))
   }
 
-  crumbleWarn(): void {
-    this.hiss(0.5, 3000, 2500, 0.12, 4)
-  }
-
-  crumble(): void {
+  /** A meteor punches through the plate and the piece drops out. */
+  plateBreak(): void {
     this.hiss(0.9, 900, 100, 0.5, 0.5)
     this.tone(70, 40, 0.5, 'sine', 0.4)
   }

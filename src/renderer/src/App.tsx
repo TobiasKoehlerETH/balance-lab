@@ -5,9 +5,13 @@ import type { GameEvent } from './game/Game'
 import TopBar from './components/TopBar'
 
 const RAD_TO_DEG = 180 / Math.PI
-const MAX_SCORES = 3
+const MAX_SCORES = 5
 // v3: the score is the number of coins collected
 const SCORES_KEY = 'balance-lab.highscores.v3'
+const NAME_KEY = 'balance-lab.name'
+const MAX_NAME = 12
+/** Let the death animation play before the name dialog comes up */
+const NAME_DIALOG_DELAY_MS = 1200
 const MUTED_KEY = 'balance-lab.muted'
 const ANGLE_REFRESH_MS = 100
 
@@ -21,6 +25,16 @@ interface HighScore {
   coins: number
   seconds: number
   level: number
+  /** Older saved runs have no name */
+  name?: string
+}
+
+function loadName(): string {
+  try {
+    return localStorage.getItem(NAME_KEY) ?? ''
+  } catch {
+    return ''
+  }
 }
 
 /** More coins wins; on a tie, the faster run. */
@@ -77,8 +91,33 @@ export default function App() {
   const [highScores, setHighScores] = useState<HighScore[]>(loadScores)
   const [newScoreIndex, setNewScoreIndex] = useState<number | null>(null)
   const [popup, setPopup] = useState<{ text: string; id: number } | null>(null)
+  /** The finished run waiting for a name */
+  const [pending, setPending] = useState<HighScore | null>(null)
+  const [name, setName] = useState(loadName)
   const idRef = useRef(0)
   const highScoresRef = useRef<HighScore[]>(highScores)
+  const celebrateRef = useRef<(idx: number) => void>(() => {})
+
+  /** Save the pending run under the typed name and start the next round. */
+  const submitName = (typed: string): void => {
+    if (!pending) return
+    const clean = typed.trim().slice(0, MAX_NAME)
+    const entry: HighScore = { ...pending, name: clean || '???' }
+    const next = [...highScoresRef.current, entry].sort(byCoins).slice(0, MAX_SCORES)
+    const idx = next.indexOf(entry)
+    highScoresRef.current = next
+    setHighScores(next)
+    saveScores(next)
+    try {
+      if (clean) localStorage.setItem(NAME_KEY, clean)
+    } catch {
+      // ignore
+    }
+    setPending(null)
+    sceneRef.current?.resume()
+    // A leaderboard run: its row celebrates
+    if (idx !== -1) celebrateRef.current(idx)
+  }
 
   // Boot scene
   useEffect(() => {
@@ -146,25 +185,22 @@ export default function App() {
 
         case 'roundEnd': {
           if (mode === 'autopilot' || e.coins <= 0) break
-          const entry: HighScore = { coins: e.coins, seconds: e.seconds, level: e.level }
-          const prev = highScoresRef.current
-          const next = [...prev, entry].sort(byCoins).slice(0, MAX_SCORES)
-          const idx = next.indexOf(entry)
-          highScoresRef.current = next
-          setHighScores(next)
-          saveScores(next)
-
-          if (idx !== -1) {
-            // New top-3 run: the leaderboard row celebrates, no text
-            setNewScoreIndex(idx)
-            later(() => setNewScoreIndex(null), 4000)
-          }
+          // Ask for a name; the next round waits until it is entered
+          const run: HighScore = { coins: e.coins, seconds: e.seconds, level: e.level }
+          later(() => {
+            sm.pause()
+            setPending(run)
+          }, NAME_DIALOG_DELAY_MS)
           break
         }
       }
     }
 
     sceneRef.current = sm
+    celebrateRef.current = (idx: number) => {
+      setNewScoreIndex(idx)
+      later(() => setNewScoreIndex(null), 4000)
+    }
     return () => {
       timers.forEach(clearTimeout)
       sm.dispose()
@@ -246,6 +282,30 @@ export default function App() {
         </div>
       </div>
 
+      {/* After a round: type a name for the leaderboard; Enter saves, Esc skips the name */}
+      {pending && (
+        <div className="name-dialog">
+          <div className="name-dialog-card">
+            <div className="name-dialog-score"><span className="hud-coin-icon" />{pending.coins}</div>
+            <input
+              className="name-dialog-input"
+              autoFocus
+              maxLength={MAX_NAME}
+              placeholder="Your name"
+              value={name}
+              onFocus={(ev) => ev.currentTarget.select()}
+              onChange={(ev) => setName(ev.target.value)}
+              onKeyDown={(ev) => {
+                ev.stopPropagation()
+                if (ev.key === 'Enter') submitName(name)
+                if (ev.key === 'Escape') submitName('')
+              }}
+            />
+            <div className="name-dialog-hint">↵</div>
+          </div>
+        </div>
+      )}
+
       {/* Coin leaderboard, always shown top left; empty slots until runs fill them */}
       <div className="leaderboard">
         {Array.from({ length: MAX_SCORES }, (_, i) => {
@@ -261,6 +321,7 @@ export default function App() {
               ].filter(Boolean).join(' ')}
             >
               <span className="leaderboard-rank">#{i + 1}</span>
+              <span className="leaderboard-name">{s ? s.name ?? '???' : ''}</span>
               <span className="leaderboard-score"><span className="leaderboard-coin" />{s ? s.coins : '–'}</span>
             </div>
           )

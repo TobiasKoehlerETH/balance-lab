@@ -1,5 +1,5 @@
 import { TILT_ACCEL } from '../simulation/physics'
-import { Game, CRUMBLE_WARN, METEOR_RADIUS, BALL_RADIUS, HOLE_REACH, SWEEP_HUB, SWEEP_LEN } from './Game'
+import { Game, METEOR_RADIUS, BALL_RADIUS, HOLE_REACH, SWEEP_HUB, SWEEP_LEN } from './Game'
 
 export const MAX_TILT = 0.3   // radians, ≈17°
 
@@ -76,12 +76,8 @@ export class Bot {
       }
     }
 
-    // Shrink the target area away from edges, including one about to crumble
-    const bounds = { ...game.bounds }
-    if (game.crumble && game.crumble.t > CRUMBLE_WARN * 0.2) {
-      const sign = game.crumble.side.startsWith('min') ? 1 : -1
-      bounds[game.crumble.side] += sign * 0.5
-    }
+    // Keep the target away from the edges
+    const bounds = game.bounds
     const margin = 0.7
     tx = Math.min(bounds.maxX - margin, Math.max(bounds.minX + margin, tx))
     tz = Math.min(bounds.maxZ - margin, Math.max(bounds.minZ + margin, tz))
