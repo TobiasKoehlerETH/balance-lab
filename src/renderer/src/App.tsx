@@ -1,8 +1,11 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { SceneManager, HudSnapshot } from './simulation/SceneManager'
 import type { ControlMode } from './simulation/input'
 import type { GameEvent } from './game/Game'
 import TopBar from './components/TopBar'
+import Slider from './components/Slider'
+import { SOUND_ENABLED } from './simulation/audio'
+import { BallTuning, DEFAULT_TUNING, FRICTION_RANGE, WEIGHT_RANGE } from './simulation/physics'
 
 const RAD_TO_DEG = 180 / Math.PI
 const MAX_SCORES = 5
@@ -13,6 +16,9 @@ const MAX_NAME = 12
 /** Let the death animation play before the name dialog comes up */
 const NAME_DIALOG_DELAY_MS = 1200
 const MUTED_KEY = 'balance-lab.muted'
+const TUNING_KEY = 'balance-lab.ballTuning'
+// The sensor gain slider is gone; drop any value it left behind
+const OLD_GAIN_KEY = 'balance-lab.sensorGain'
 const ANGLE_REFRESH_MS = 100
 
 const STATUS_TEXT: Record<ControlMode, string> = {
@@ -59,6 +65,24 @@ function saveScores(scores: HighScore[]): void {
   }
 }
 
+/** Identifies a run across re-sorts, so its row can glide to its new place. */
+function runKey(s: HighScore | undefined, i: number): string {
+  return s ? `${s.coins}-${s.seconds}-${s.level}-${s.name ?? ''}` : `empty-${i}`
+}
+
+function loadTuning(): BallTuning {
+  try {
+    localStorage.removeItem(OLD_GAIN_KEY)
+    const t = JSON.parse(localStorage.getItem(TUNING_KEY) ?? 'null') as Partial<BallTuning> | null
+    return {
+      friction: typeof t?.friction === 'number' ? t.friction : DEFAULT_TUNING.friction,
+      weight: typeof t?.weight === 'number' ? t.weight : DEFAULT_TUNING.weight,
+    }
+  } catch {
+    return { ...DEFAULT_TUNING }
+  }
+}
+
 function loadMuted(): boolean {
   try {
     return localStorage.getItem(MUTED_KEY) === '1'
@@ -87,6 +111,8 @@ export default function App() {
 
   const [connected, setConnected] = useState(false)
   const [rollingSpeed, setRollingSpeed] = useState(1)
+  const [tuning, setTuning] = useState<BallTuning>(loadTuning)
+  const [tuningOpen, setTuningOpen] = useState(false)
   const [muted, setMuted] = useState(loadMuted)
   const [highScores, setHighScores] = useState<HighScore[]>(loadScores)
   const [newScoreIndex, setNewScoreIndex] = useState<number | null>(null)
@@ -97,6 +123,9 @@ export default function App() {
   const idRef = useRef(0)
   const highScoresRef = useRef<HighScore[]>(highScores)
   const celebrateRef = useRef<(idx: number) => void>(() => {})
+  /** Leaderboard rows by run, and where each sat after the last render */
+  const rowEls = useRef(new Map<string, HTMLDivElement>())
+  const rowTops = useRef(new Map<string, number>())
 
   /** Put a finished run on the leaderboard under the given name. */
   const saveRun = (run: HighScore, typed: string): void => {
@@ -224,6 +253,43 @@ export default function App() {
     sceneRef.current?.setRollingSpeed(rollingSpeed)
   }, [rollingSpeed])
 
+  // When a run joins the leaderboard, the rows it pushes down glide to their new
+  // place instead of jumping (the new row itself flies in from the left in CSS)
+  useLayoutEffect(() => {
+    const tops = new Map<string, number>()
+    for (const [key, el] of rowEls.current) {
+      const top = el.getBoundingClientRect().top
+      tops.set(key, top)
+      const before = rowTops.current.get(key)
+      if (before === undefined || before === top || el.classList.contains('leaderboard-row--new')) continue
+      el.animate(
+        [{ transform: `translateY(${before - top}px)` }, { transform: 'none' }],
+        { duration: 520, delay: 120, easing: 'cubic-bezier(0.2, 0.9, 0.25, 1)', fill: 'backwards' }
+      )
+    }
+    rowTops.current = tops
+  }, [highScores])
+
+  useEffect(() => {
+    sceneRef.current?.setBallTuning(tuning)
+    try {
+      localStorage.setItem(TUNING_KEY, JSON.stringify(tuning))
+    } catch {
+      // ignore
+    }
+  }, [tuning])
+
+  // F2 opens and closes the ball tuning panel
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key !== 'F2') return
+      e.preventDefault()
+      setTuningOpen((o) => !o)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
   useEffect(() => {
     sceneRef.current?.setMuted(muted)
     try {
@@ -235,7 +301,7 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
-      if (e.code === 'KeyM' && !(e.target instanceof HTMLInputElement)) setMuted((m) => !m)
+      if (SOUND_ENABLED && e.code === 'KeyM' && !(e.target instanceof HTMLInputElement)) setMuted((m) => !m)
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
@@ -334,13 +400,48 @@ export default function App() {
         </div>
       )}
 
+      {/* Ball tuning (F2): try friction and weight live while playing */}
+      {tuningOpen && (
+        <div className="tuning-panel">
+          <Slider
+            id="tune-friction"
+            label="Friction"
+            title="How fast the ball loses speed. Low: it keeps rolling (heavy, late). High: it stops quickly."
+            min={FRICTION_RANGE[0]}
+            max={FRICTION_RANGE[1]}
+            step={0.1}
+            value={tuning.friction}
+            display={tuning.friction.toFixed(1)}
+            valueText={`friction ${tuning.friction.toFixed(1)} per second`}
+            onChange={(friction) => setTuning((t) => ({ ...t, friction }))}
+          />
+          <Slider
+            id="tune-weight"
+            label="Weight"
+            title="How heavy the ball is. Heavier: a tilt pushes it less and it speeds up slowly."
+            min={WEIGHT_RANGE[0]}
+            max={WEIGHT_RANGE[1]}
+            value={tuning.weight}
+            display={`${tuning.weight.toFixed(2)}×`}
+            valueText={`weight ${tuning.weight.toFixed(2)} times normal`}
+            onChange={(weight) => setTuning((t) => ({ ...t, weight }))}
+          />
+          <button className="tuning-reset" onClick={() => setTuning({ ...DEFAULT_TUNING })}>Reset</button>
+        </div>
+      )}
+
       {/* Coin leaderboard, always shown top left; empty slots until runs fill them */}
       <div className="leaderboard">
         {Array.from({ length: MAX_SCORES }, (_, i) => {
           const s = highScores[i]
+          const key = runKey(s, i)
           return (
             <div
-              key={i}
+              key={key}
+              ref={(el) => {
+                if (el) rowEls.current.set(key, el)
+                else rowEls.current.delete(key)
+              }}
               className={[
                 'leaderboard-row',
                 s && i === 0 ? 'leaderboard-row--gold' : '',

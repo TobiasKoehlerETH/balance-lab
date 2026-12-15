@@ -4,6 +4,7 @@ import { Particles } from './particles'
 import { Overlay } from './overlay'
 import { Sfx } from './audio'
 import { TiltInput, ControlMode } from './input'
+import { BallTuning, DEFAULT_TUNING, FRICTION_RANGE, WEIGHT_RANGE } from './physics'
 import { createBallMaterial, createEnvironment, createMeteorMaterial } from './sphere-material'
 import { CoinViews } from './coin-view'
 import { HazardViews } from './hazard-view'
@@ -284,6 +285,16 @@ export class SceneManager {
 
   setRollingSpeed(speed: number): void {
     this.rollingSpeed = Number.isFinite(speed) ? Math.min(2, Math.max(0.25, speed)) : 1
+  }
+
+  /** Friction and weight of the player's ball, from the tuning panel. */
+  setBallTuning(t: BallTuning): void {
+    const clamp = (v: number, [lo, hi]: [number, number], d: number): number =>
+      Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d
+    this.game.tuning = {
+      friction: clamp(t.friction, FRICTION_RANGE, DEFAULT_TUNING.friction),
+      weight: clamp(t.weight, WEIGHT_RANGE, DEFAULT_TUNING.weight),
+    }
   }
 
   setMuted(muted: boolean): void {

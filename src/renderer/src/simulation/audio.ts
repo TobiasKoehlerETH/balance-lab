@@ -1,4 +1,11 @@
 /**
+ * Sound is switched off for now. While false, no AudioContext is ever created,
+ * so the game makes no sound at all, and the mute button and M key are hidden.
+ * Set to true to bring every effect back.
+ */
+export const SOUND_ENABLED = false
+
+/**
  * Tiny synthesised sound effects — no audio files, nothing to download or ship.
  */
 export class Sfx {
@@ -8,7 +15,7 @@ export class Sfx {
   muted = false
 
   private ensure(): AudioContext | null {
-    if (this.muted) return null
+    if (!SOUND_ENABLED || this.muted) return null
     if (!this.ctx) {
       try {
         this.ctx = new AudioContext()

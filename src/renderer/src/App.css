@@ -114,6 +114,10 @@ html, body, #root {
   white-space: nowrap;
 }
 
+.speed-control + .speed-control {
+  margin-left: 18px;
+}
+
 .speed-control label {
   color: #92929c;
   font-size: 10px;
@@ -399,11 +403,6 @@ html, body, #root {
   text-shadow: 0 0 22px rgba(240, 180, 40, 0.55);
 }
 
-/* New high-score entry pulses */
-.leaderboard-row--new .leaderboard-score {
-  animation: hs-pulse 0.55s ease-out 4;
-}
-
 /* ── Status line ─────────────────────────────────── */
 .status-line {
   position: fixed;
@@ -484,27 +483,6 @@ html, body, #root {
   100% { transform: translateY(0) scale(1, 1) rotateY(720deg); }
 }
 
-.leaderboard-row--new {
-  animation: hs-party 0.6s cubic-bezier(0.2, 1.8, 0.4, 1) 3;
-}
-
-.leaderboard-row--new .leaderboard-score {
-  animation: hs-shine 0.6s ease-in-out 6 alternate;
-}
-
-@keyframes hs-party {
-  0%   { transform: scale(1) rotate(0deg); }
-  30%  { transform: scale(1.35) rotate(-6deg); }
-  60%  { transform: scale(0.95) rotate(4deg); }
-  100% { transform: scale(1) rotate(0deg); }
-}
-
-@keyframes hs-shine {
-  from { text-shadow: 0 0 0 rgba(255, 200, 40, 0); color: inherit; }
-  to   { text-shadow: 0 0 18px rgba(255, 200, 40, 1); color: #ffe27a; }
-}
-
-.leaderboard-row { transform-origin: left center; }
 
 /* ── Name entry after a round ─────────────────────── */
 .name-dialog {
@@ -572,3 +550,116 @@ html, body, #root {
   from { opacity: 0; transform: scale(0.7) translateY(10px); }
   to   { opacity: 1; transform: scale(1) translateY(0); }
 }
+
+/* ── Ball tuning panel (F2) ───────────────────────── */
+.tuning-panel {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: rgba(20, 22, 30, 0.88);
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5), inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+
+.tuning-panel .speed-control + .speed-control {
+  margin-left: 0;
+}
+
+.tuning-panel .speed-control label {
+  min-width: 58px;
+  text-align: right;
+}
+
+.tuning-panel .speed-control output {
+  min-width: 40px;
+}
+
+.tuning-reset {
+  padding: 4px 12px;
+  border: none;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #b4b4c0;
+  font: inherit;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  cursor: pointer;
+}
+
+.tuning-reset:hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+}
+
+/* ── A run joins the leaderboard ──────────────────────
+   The card flies in from the left and settles, a light sweeps across it,
+   a gold glow fades out, then the rank and the score pop in. The rows it
+   pushes down glide there (App.tsx), so nothing jumps. */
+.leaderboard-row {
+  position: relative;
+  overflow: hidden;
+  transform-origin: left center;
+}
+
+.leaderboard-row--new {
+  animation:
+    lb-enter 0.75s cubic-bezier(0.2, 1.1, 0.3, 1) both,
+    lb-glow 2.6s ease-out 0.45s;
+}
+
+.leaderboard-row--new::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(100deg, transparent 25%, rgba(255, 238, 180, 0.5) 50%, transparent 75%);
+  transform: translateX(-110%);
+  animation: lb-sweep 0.9s ease-in-out 0.5s 2;
+}
+
+.leaderboard-row--new .leaderboard-rank {
+  animation: lb-pop 0.5s cubic-bezier(0.2, 1.8, 0.4, 1) 0.55s both;
+}
+
+.leaderboard-row--new .leaderboard-score {
+  animation: lb-pop 0.55s cubic-bezier(0.2, 1.8, 0.4, 1) 0.7s both, lb-score-glow 1.6s ease-out 0.7s;
+}
+
+@keyframes lb-enter {
+  0%   { opacity: 0; transform: translateX(-115%) scale(0.92); filter: blur(5px); }
+  60%  { opacity: 1; transform: translateX(5%) scale(1.03); filter: blur(0); }
+  100% { opacity: 1; transform: none; }
+}
+
+@keyframes lb-glow {
+  0%, 35% { box-shadow: inset 0 0 0 1px rgba(255, 214, 90, 0.9), 0 0 26px 4px rgba(255, 196, 60, 0.45); }
+}
+
+@keyframes lb-sweep {
+  to { transform: translateX(110%); }
+}
+
+@keyframes lb-pop {
+  0%   { opacity: 0; transform: scale(0.3); }
+  100% { opacity: 1; transform: scale(1); }
+}
+
+@keyframes lb-score-glow {
+  0%, 30% { color: #ffe27a; text-shadow: 0 0 18px rgba(255, 200, 40, 0.95); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .leaderboard-row--new,
+  .leaderboard-row--new::after,
+  .leaderboard-row--new .leaderboard-rank,
+  .leaderboard-row--new .leaderboard-score {
+    animation: none;
+  }
+}
+

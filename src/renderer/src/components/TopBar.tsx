@@ -1,4 +1,6 @@
 import React from 'react'
+import Slider from './Slider'
+import { SOUND_ENABLED } from '../simulation/audio'
 
 interface Props {
   /** Filled in directly by the frame loop to avoid re-rendering the bar every frame */
@@ -97,29 +99,25 @@ export default function TopBar({ rollRef, pitchRef, connected, rollingSpeed, mut
         <TareIcon />
       </button>
 
-      <button className="tare-btn" onClick={onToggleMute} title={muted ? 'Unmute (M)' : 'Mute (M)'}>
-        <SoundIcon muted={muted} />
-      </button>
+      {SOUND_ENABLED && (
+        <button className="tare-btn" onClick={onToggleMute} title={muted ? 'Unmute (M)' : 'Mute (M)'}>
+          <SoundIcon muted={muted} />
+        </button>
+      )}
 
       <div className="top-bar-spacer" />
 
-      <div className="speed-control" title="Tune the sphere’s rolling speed. Lower is easier; higher is harder.">
-        <label htmlFor="rolling-speed">Difficulty</label>
-        <input
-          id="rolling-speed"
-          type="range"
-          min={0.25}
-          max={2}
-          step={0.05}
-          value={rollingSpeed}
-          style={{ '--range-progress': `${((rollingSpeed - 0.25) / 1.75) * 100}%` } as React.CSSProperties}
-          aria-valuetext={`${rollingSpeed.toFixed(2)} times normal speed`}
-          onChange={(event) => onRollingSpeedChange(event.currentTarget.valueAsNumber)}
-          // Give the arrow keys back to the game after a mouse drag
-          onPointerUp={(event) => event.currentTarget.blur()}
-        />
-        <output htmlFor="rolling-speed">{rollingSpeed.toFixed(2)}×</output>
-      </div>
+      <Slider
+        id="rolling-speed"
+        label="Difficulty"
+        title="Tune the sphere’s rolling speed. Lower is easier; higher is harder."
+        min={0.25}
+        max={2}
+        value={rollingSpeed}
+        display={`${rollingSpeed.toFixed(2)}×`}
+        valueText={`${rollingSpeed.toFixed(2)} times normal speed`}
+        onChange={onRollingSpeedChange}
+      />
 
       <div className="top-bar-divider" />
 

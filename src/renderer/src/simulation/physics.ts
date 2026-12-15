@@ -1,8 +1,29 @@
 const GRAVITY = 9.81
 const GRAVITY_SCALE = 5.5
-// Keep momentum longer so a late correction cannot immediately stop the sphere.
-const FRICTION = 0.997   // velocity multiplier per fixed step
 export const FIXED_DT = 1 / 120
+
+/**
+ * Ball tuning, set live from the tuning panel (F2).
+ * friction: speed lost per second as a rate. The default 0.5 (picked with the
+ *   sensor) loses ~39 % of the speed each second (time constant 2 s): the ball
+ *   keeps some momentum. 1.8 stops it within about half a second; 0.36 (the
+ *   original feel) keeps it rolling for ~3 s and feels heavy and late.
+ * weight: divides the push a tilt gives; 2 = half the acceleration, sluggish.
+ */
+export interface BallTuning {
+  friction: number
+  weight: number
+}
+export const DEFAULT_TUNING: BallTuning = { friction: 0.5, weight: 1 }
+export const FRICTION_RANGE: [number, number] = [0.2, 5]
+export const WEIGHT_RANGE: [number, number] = [0.4, 3]
+
+/** Velocity multiplier per fixed step for a friction rate per second. */
+export function stepFriction(friction: number): number {
+  return Math.exp(-friction * FIXED_DT)
+}
+
+const FRICTION = stepFriction(DEFAULT_TUNING.friction)
 
 /** Tilt acceleration per radian-sine at gravityScale 1 */
 export const TILT_ACCEL = GRAVITY * GRAVITY_SCALE

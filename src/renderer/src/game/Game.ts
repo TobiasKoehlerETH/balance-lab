@@ -1,5 +1,5 @@
 import {
-  createPhysicsState, stepPhysics, DEFAULT_ENV,
+  createPhysicsState, stepPhysics, DEFAULT_ENV, DEFAULT_TUNING, stepFriction, BallTuning,
   PhysicsEnv, PhysicsState, Surface
 } from '../simulation/physics'
 import { levelForTime, levelIntro, levelParams, LevelParams } from './difficulty'
@@ -268,6 +268,8 @@ export class Game {
   /** Ball velocity when it left the platform, for the fly-off animation */
   fallVx = 0
   fallVz = 0
+  /** How the ball feels; survives round resets */
+  tuning: BallTuning = { ...DEFAULT_TUNING }
 
   private coinCooldown = 0
   private nextGust = 0
@@ -434,7 +436,8 @@ export class Game {
     const [hx, hz] = this.holePull(this.ball.x, this.ball.z)
     this.env.ax = this.windX() + hx
     this.env.az = this.windZ() + hz
-    this.env.gravityScale = this.params.gravityScale
+    this.env.gravityScale = this.params.gravityScale / this.tuning.weight
+    this.env.friction = stepFriction(this.tuning.friction)
     stepPhysics(this.ball, rollRad, pitchRad, dt, rollingSpeed, this.env)
 
     this.stepMeteors(dt, rollRad, pitchRad, rollingSpeed)
