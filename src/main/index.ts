@@ -1,6 +1,7 @@
 import { app, BrowserWindow, ipcMain } from 'electron'
 import { join } from 'path'
 import { SerialManager } from './serial'
+import icon from '../../build/icon.png?asset'
 
 const isDev = process.env['NODE_ENV'] === 'development'
 
@@ -14,6 +15,7 @@ function createWindow(): BrowserWindow {
     minWidth: 800,
     minHeight: 600,
     backgroundColor: '#060608',
+    icon,
     frame: false,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),

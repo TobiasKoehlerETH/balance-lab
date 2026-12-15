@@ -1,6 +1,6 @@
 import {
   createPhysicsState, stepPhysics, DEFAULT_ENV, DEFAULT_TUNING, stepFriction, BallTuning,
-  PhysicsEnv, PhysicsState, Surface
+  PhysicsEnv, PhysicsState
 } from '../simulation/physics'
 import { levelForTime, levelIntro, levelParams, LevelParams } from './difficulty'
 
@@ -34,8 +34,7 @@ export const ROCKET_FLIGHT = 0.5
 export const ROCKET_TRACK = 0.45
 export const PIT_RADIUS = 0.33
 /** Seconds a freshly blown pit takes to open fully */
-export const PIT_OPEN = 0.3
-export const ICE_FADE = 0.4
+export const PIT_OPEN = 0.1
 /** Missed coin penalty: every edge moves in this far, over SHRINK_TIME seconds */
 export const SHRINK_STEP = 0.3
 export const SHRINK_TIME = 0.4
@@ -53,13 +52,10 @@ const IMPACT_RADIUS = 1.6
 export const BLAST_RADIUS = 1.2
 const ROCKET_RANGE = 6
 const OFF_EDGE_DURATION = 2
-export const ICE_LIFE = 9
 const BALL_MASS = 1
 const METEOR_MASS = 5
 const RESTITUTION = 0.8
 
-// A ball sliding on ice gets the full g·sinθ instead of the rolling 5/7 g·sinθ.
-const ICE_SURFACE: Surface = { accelScale: 1.4, friction: 0.9995 }
 const METEOR_ENV: PhysicsEnv = { ax: 0, az: 0, gravityScale: 0.7, friction: 0.985 }
 
 export type Phase = 'dropping' | 'playing' | 'recovering'
@@ -158,14 +154,6 @@ export interface Gust {
   strength: number
 }
 
-export interface IcePatch {
-  id: number
-  x: number
-  z: number
-  r: number
-  age: number
-}
-
 export type DeathCause = 'fell' | 'coin' | 'hole' | 'pit'
 
 export type GameEvent =
@@ -193,7 +181,6 @@ export type GameEvent =
   | { type: 'rocketLaunch'; id: number; sx: number; sz: number; x: number; z: number }
   | { type: 'rocketBlast'; id: number; x: number; z: number; strength: number; pit: boolean }
   | { type: 'bump'; x: number; z: number; speed: number }
-  | { type: 'ice'; id: number; x: number; z: number; r: number }
 
 const NO_EVENTS: GameEvent[] = []
 
@@ -264,7 +251,6 @@ export class Game {
   /** The pit the ball fell through */
   deathPit: Pit | null = null
   gust: Gust | null = null
-  ice: IcePatch[] = []
   /** Ball velocity when it left the platform, for the fly-off animation */
   fallVx = 0
   fallVz = 0
@@ -273,7 +259,6 @@ export class Game {
 
   private coinCooldown = 0
   private nextGust = 0
-  private nextIce = 0
   private nextPierce = 0
   private nextShower = 0
   private nextRocket = 0
@@ -285,7 +270,7 @@ export class Game {
   private sweepHitCooldown = 0
   private nextId = 1
   private events: GameEvent[] = []
-  private readonly env: PhysicsEnv = { ...DEFAULT_ENV, surface: (x, z) => this.surfaceAt(x, z) }
+  private readonly env: PhysicsEnv = { ...DEFAULT_ENV }
 
   constructor(private readonly rng: () => number = Math.random) {
     this.reset()
@@ -321,9 +306,7 @@ export class Game {
     this.deathPit = null
     this.nextRocket = 2
     this.gust = null
-    this.ice = []
     this.nextGust = 1.5
-    this.nextIce = 1.5
     this.nextPierce = 2
     this.nextShower = 2
   }
@@ -422,7 +405,6 @@ export class Game {
     }
 
     this.updateGust(simDt)
-    this.updateIce(simDt)
     this.updatePiercers(simDt)
     this.updateShrink(simDt)
     this.updateShower(simDt)
@@ -510,35 +492,6 @@ export class Game {
     this.emit({ type: 'gustWarn', dirX: this.gust.dirX, dirZ: this.gust.dirZ })
   }
 
-  private surfaceAt(x: number, z: number): Surface | null {
-    for (const p of this.ice) {
-      if (p.age < ICE_FADE || p.age > ICE_LIFE - ICE_FADE) continue
-      const dx = x - p.x
-      const dz = z - p.z
-      if (dx * dx + dz * dz < p.r * p.r) return ICE_SURFACE
-    }
-    return null
-  }
-
-  private updateIce(simDt: number): void {
-    for (const p of this.ice) p.age += simDt
-    if (this.ice.some((p) => p.age >= ICE_LIFE)) {
-      this.ice = this.ice.filter((p) => p.age < ICE_LIFE)
-    }
-
-    const interval = this.params.iceInterval
-    if (interval === null) return
-    this.nextIce -= simDt
-    if (this.nextIce > 0) return
-
-    const r = 0.65 + this.rng() * 0.3
-    const [x, z] = this.randomPoint(r * 0.6)
-    const patch = { id: this.nextId++, x, z, r, age: 0 }
-    this.ice.push(patch)
-    this.nextIce = interval * (0.8 + 0.4 * this.rng())
-    this.emit({ type: 'ice', id: patch.id, x, z, r })
-  }
-
   /**
    * From level 3, extra meteors keep coming down near the ball. Each one that hits
    * open plate punches a hole through it (see impact), so the board fills with holes.
@@ -602,7 +555,6 @@ export class Game {
     // Holes and coins on the strip that broke away go with it
     this.pits = this.pits.filter((p) => this.inside(p.x, p.z, p.r + 0.05))
     this.holes = this.holes.filter((h) => this.inside(h.x, h.z, 0.3))
-    this.ice = this.ice.filter((p) => this.inside(p.x, p.z, 0.2))
     // A coin rolling in loses the deck under it too, not just its target
     const lost = this.coinList.filter((c) => !this.inside(c.tx, c.tz, 0.2)
       || (c.spawn === 'roll' && c.state === 'arriving' && !this.inside(c.x, c.z, 0)))

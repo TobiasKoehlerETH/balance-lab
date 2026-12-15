@@ -146,7 +146,7 @@ describe('game rules', () => {
     expect(game.pits[0].age).toBeGreaterThan(PIT_OPEN)
   })
 
-  it('black holes and ice on a strip that breaks away go with it', () => {
+  it('black holes on a strip that breaks away go with it', () => {
     const game = new Game(seeded(9))
     land(game)
     game.roundTime = 110
@@ -154,7 +154,6 @@ describe('game rules', () => {
     game.drainEvents()
     const g = game as unknown as { penalize(): void }
     game.holes = [{ id: 901, x: game.bounds.maxX - 0.9, z: 0, age: 0, life: 8, pull: 7 }]
-    game.ice = [{ id: 902, x: 0, z: game.bounds.minZ + 0.6, r: 0.5, age: 0 } as Game['ice'][number]]
     for (let i = 0; i < 3; i++) {
       g.penalize()
       for (let t = 0; t < 0.5; t += FRAME) {
@@ -162,9 +161,8 @@ describe('game rules', () => {
         game.step(FRAME, 0, 0)
       }
     }
-    // New hazards may spawn meanwhile; the two on the lost strip are gone
+    // New hazards may spawn meanwhile; the one on the lost strip is gone
     expect(game.holes.some((h) => h.id === 901)).toBe(false)
-    expect(game.ice.some((p) => p.id === 902)).toBe(false)
   })
 
   it('coins on the smallest plate land as far from the ball as the plate allows', () => {
@@ -297,8 +295,6 @@ describe('game rules', () => {
     expect(levelParams(2).maxPits).toBe(0)
     expect(levelParams(3).pierceInterval).not.toBeNull()
     expect(levelParams(9).maxPits).toBeGreaterThan(levelParams(3).maxPits)
-    expect(levelParams(3).iceInterval).toBeNull()
-    expect(levelParams(4).iceInterval).not.toBeNull()
     expect(levelParams(3).rushInterval).toBeNull()
     expect(levelParams(4).rushInterval).not.toBeNull()
     expect(levelParams(5).showerInterval).not.toBeNull()

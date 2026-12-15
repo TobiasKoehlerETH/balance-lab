@@ -22,7 +22,6 @@ export interface LevelParams {
   /** null = no gusts at this level */
   gustInterval: number | null
   gustStrength: number
-  iceInterval: number | null
   /** Extra meteors that punch holes in the plate; null = none */
   pierceInterval: number | null
   /** Most holes the plate can have; 0 = meteors bounce off and roll */
@@ -65,7 +64,7 @@ const INTROS: Record<number, LevelIntro> = {
   1: { title: 'LEVEL 1', subtitle: 'Grab every coin before its timer runs out.' },
   2: { title: 'WIND', subtitle: 'Gusts incoming · coins get thrown in' },
   3: { title: 'HOLES', subtitle: 'Meteors punch through the plate · two coins at once' },
-  4: { title: 'ICE', subtitle: 'Slippery patches · gold rushes' },
+  4: { title: 'GOLD RUSH', subtitle: 'Bursts of coins · grab them fast' },
   5: { title: 'METEOR SHOWER', subtitle: 'Keep moving' },
   6: { title: 'ROCKETS', subtitle: 'Move when the crosshair locks · they blow holes in the plate' },
   7: { title: 'LEVEL 7', subtitle: 'Everything gets harder' },
@@ -93,7 +92,6 @@ export function levelParams(level: number): LevelParams {
     meteorStrength: Math.min(7, 2.2 + 0.3 * n),
     gustInterval: level >= 2 ? Math.max(2.2, 8 - 0.5 * (level - 2)) : null,
     gustStrength: Math.min(9, 2.4 + 0.5 * Math.max(0, level - 2)),
-    iceInterval: level >= 4 ? 11 : null,
     pierceInterval: level >= 3 ? Math.max(3.5, 10 - 0.5 * (level - 3)) : null,
     maxPits: level >= 3 ? Math.min(10, 1 + Math.floor((level - 1) / 2)) : 0,
     showerInterval: level >= 5 ? Math.max(1.2, Math.max(2.5, 10 - (level - 5)) - 0.12 * o) : null,

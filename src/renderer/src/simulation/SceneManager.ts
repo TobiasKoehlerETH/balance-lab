@@ -4,30 +4,46 @@ import { Particles } from './particles'
 import { Overlay } from './overlay'
 import { Sfx } from './audio'
 import { TiltInput, ControlMode } from './input'
-import { BallTuning, DEFAULT_TUNING, FRICTION_RANGE, WEIGHT_RANGE } from './physics'
-import { createBallMaterial, createEnvironment, createMeteorMaterial } from './sphere-material'
+import { BallTuning, DEFAULT_TUNING, FRICTION_RANGE, WEIGHT_RANGE, TILT_ACCEL } from './physics'
+import { BallFall, Slab, spinQuaternion } from './fall'
+import { createDimpledBallGeometry, createDimpledBallMaterial, createEnvironment, createMeteorMaterial } from './sphere-material'
 import { CoinViews } from './coin-view'
 import { HazardViews } from './hazard-view'
 import { RocketViews } from './rocket-view'
 import {
   Game, GameEvent, Bounds, Phase, Pit,
   BALL_RADIUS, METEOR_RADIUS, FALL_MARGIN, PLATFORM_HALF, PIT_OPEN, PIT_RADIUS, BLAST_RADIUS,
-  DROP_DURATION, SINK_DURATION, ICE_FADE, ICE_LIFE, METEOR_LIFE, GUST_WARN, GUST_BLOW
+  DROP_DURATION, SINK_DURATION, METEOR_LIFE, GUST_WARN, GUST_BLOW
 } from '../game/Game'
 import { Bot } from '../game/bot'
 import { LEVEL_DURATION, MAX_LEVEL } from '../game/difficulty'
 
 const PLATFORM_H = 0.08
+/** Corners on a punched hole's broken edge */
+const HOLE_EDGE_POINTS = 22
 const DECK_TOP = PLATFORM_H / 2
 const SPHERE_Y = DECK_TOP + BALL_RADIUS   // resting Y in platform-local space
 const METEOR_Y = DECK_TOP + METEOR_RADIUS
 
 const DROP_HEIGHT    = 5.0   // units above SPHERE_Y the ball starts dropping from
-const FALL_GRAVITY   = 12.0  // local-Y acceleration during fall-off animation
+const FALL_GRAVITY   = 12.0  // local-Y acceleration when the ball drops through a pit
+/** Below this the lost ball is out of sight and stops being drawn */
+const FALL_HIDE_Y = -30
 const METEOR_DROP    = 5.0   // meteor starts this far up its entry line
 const METEOR_FALL_TIME = 0.6 // last part of the warning: the meteor is visible and falling
 /** Meteors streak in on a slant from the back left, not straight down */
 const METEOR_SLANT = new THREE.Vector3(-0.55, 1, -0.4).normalize()
+/** Speed along its line as the meteor reaches the plate (end of its eased fall) */
+const METEOR_HIT_SPEED = (2 * METEOR_DROP) / METEOR_FALL_TIME
+/** Share of that speed it keeps after breaking through the plate */
+const PUNCH_KEEP = 0.55
+/** Downward pull on a meteor under the plate */
+const PUNCH_GRAVITY = 30
+/** The rock sheds pieces to this size squeezing through the hole */
+const PUNCH_SCALE = (PIT_RADIUS * 0.92) / METEOR_RADIUS
+const PUNCH_SQUEEZE = 0.06
+/** Plate debris: fixed set of chunk lifetimes */
+const CHUNK_LIFE = 1.6
 /** Screen pixels kept free above the 3D view for the coin count, so no text lies over the platform */
 const TOP_INSET = 112
 const BASE_FOV = 42
@@ -41,7 +57,7 @@ const SPARK = new THREE.Color(2.2, 0.7, 0.15)
 const DUST = new THREE.Color(0.35, 0.33, 0.32)
 const GOLD = new THREE.Color(2.4, 1.7, 0.4)
 const WIND = new THREE.Color(0.45, 0.65, 1.0)
-const ICE_DUST = new THREE.Color(0.5, 0.9, 1.2)
+const WIND_STREAK = new THREE.Color(0.5, 0.9, 1.2)
 const SILVER = new THREE.Color(1.2, 1.4, 1.8)
 const VOID = new THREE.Color(0.6, 0.2, 1.2)
 const FIRE = new THREE.Color(2.6, 1.0, 0.25)
@@ -52,7 +68,11 @@ const CONFETTI = [
   new THREE.Color(2.4, 1.7, 0.4), new THREE.Color(2.2, 0.4, 1.2), new THREE.Color(0.4, 1.6, 2.4),
   new THREE.Color(0.6, 2.2, 0.6), new THREE.Color(2.4, 0.9, 0.3)
 ]
-const REFLECTION_SIZE = 128
+/** Startup warm-up: a hidden late round, drawn every few steps, compiles every shader up front */
+const WARMUP_STEPS = 1200
+const WARMUP_ROUND_TIME = 150
+/** Drop resolution when frames average slower than this (60 fps with a little slack) */
+const SLOW_FRAME = 1 / 55
 /**
  * The dark backdrop drifts warmer as the round gets harder: near-black, navy,
  * purple, wine, and finally a smouldering ember red when nobody can keep up.
@@ -88,11 +108,8 @@ interface MeteorView {
   quat: THREE.Quaternion
   lastX: number
   lastZ: number
-}
-
-interface IceView {
-  mesh: THREE.Mesh
-  material: THREE.MeshBasicMaterial
+  /** Set when it broke through the plate: it carries on under it with its own momentum */
+  punch: { x: number; y: number; z: number; vx: number; vy: number; vz: number; hx: number; hz: number } | null
 }
 
 interface Chunk {
@@ -103,6 +120,8 @@ interface Chunk {
   spinX: number
   spinZ: number
   age: number
+  /** Downward pull; plate pieces blasted through fall harder than ones popped up */
+  gravity: number
 }
 
 /** Soft white radial gradient used for glows and contact shadows. */
@@ -150,8 +169,16 @@ function deckGeometry(b: Bounds, pits: Pit[]): THREE.BufferGeometry {
     const open = Math.min(1, p.age / PIT_OPEN)
     const r = p.r * (1 - (1 - open) * (1 - open))
     if (r < 0.01) continue
+    // Broken-out edge, the same shape every rebuild (seeded by the pit id)
     const hole = new THREE.Path()
-    hole.absarc(p.x, -p.z, r, 0, Math.PI * 2, true)
+    for (let i = 0; i < HOLE_EDGE_POINTS; i++) {
+      const a = -(i / HOLE_EDGE_POINTS) * Math.PI * 2
+      const n = Math.sin(p.id * 12.9898 + i * 78.233) * 43758.5453
+      const rr = r * (0.88 + 0.22 * (n - Math.floor(n)))
+      if (i === 0) hole.moveTo(p.x + Math.cos(a) * rr, -p.z + Math.sin(a) * rr)
+      else hole.lineTo(p.x + Math.cos(a) * rr, -p.z + Math.sin(a) * rr)
+    }
+    hole.closePath()
     shape.holes.push(hole)
   }
   const geo = new THREE.ExtrudeGeometry(shape, { depth: PLATFORM_H, bevelEnabled: false, curveSegments: 32 })
@@ -181,10 +208,10 @@ export class SceneManager {
   private shadowBlob!: THREE.Mesh
   private coinViews: CoinViews
   private hazardViews: HazardViews
-  /** Live reflection probe at the ball, so the steel mirrors the deck, coins and hazards */
-  private reflectionTarget = new THREE.WebGLCubeRenderTarget(REFLECTION_SIZE, { type: THREE.HalfFloatType })
-  private reflectionCamera = new THREE.CubeCamera(0.05, 30, this.reflectionTarget)
-  private reflectionFrame = 0
+  /** Shader programs kept for the whole session, so freeing a meteor never forces a recompile */
+  private readonly pinnedPrograms = new WeakSet<object>()
+  private programCount = 0
+  private warmDraws = 0
   private tickTimer = 0
   private windArrow = new THREE.Group()
   private windArrowMat!: THREE.MeshBasicMaterial
@@ -194,6 +221,12 @@ export class SceneManager {
   private envMap: THREE.Texture
   private radial = radialTexture()
   private sphereQuat = new THREE.Quaternion()
+  /** The ball going over the edge, simulated */
+  private fall = new BallFall(BALL_RADIUS)
+  private fallStarted = false
+  private readonly slab: Slab = { minX: 0, maxX: 0, minZ: 0, maxZ: 0, top: DECK_TOP, bottom: -DECK_TOP }
+  private readonly fallGravity = new THREE.Vector3()
+  private readonly invQuat = new THREE.Quaternion()
   private raf = 0
   private rollingSpeed = 1
   private pixelRatio: number
@@ -208,7 +241,6 @@ export class SceneManager {
   private unitBox = new THREE.BoxGeometry(1, 1, 1)
   private chunkMat = new THREE.MeshStandardMaterial({ color: DECK_COLOR, roughness: 0.6, metalness: 0.2 })
   private meteors = new Map<number, MeteorView>()
-  private icePatches = new Map<number, IceView>()
   private chunks: Chunk[] = []
   private shadowMat: THREE.MeshBasicMaterial
 
@@ -265,6 +297,9 @@ export class SceneManager {
     if (import.meta.env.DEV) {
       (window as unknown as { __balanceLab: SceneManager }).__balanceLab = this
     }
+    const warmStart = performance.now()
+    this.warmUp()
+    if (import.meta.env.DEV) console.info(`[scene] warm-up ${(performance.now() - warmStart).toFixed(0)} ms, ${this.programCount} shaders, ${this.warmDraws} draws`)
     this.animate()
   }
 
@@ -323,7 +358,6 @@ export class SceneManager {
     this.coinViews.dispose()
     this.hazardViews.dispose()
     this.rocketViews.dispose()
-    this.reflectionTarget.dispose()
     this.envMap.dispose()
     this.radial.dispose()
     this.renderer.dispose()
@@ -384,9 +418,8 @@ export class SceneManager {
 
 
     // Ball
-    const sphereGeo = new THREE.SphereGeometry(BALL_RADIUS, 48, 32)
-    this.sphere = new THREE.Mesh(sphereGeo, createBallMaterial(this.reflectionTarget.texture))
-    this.scene.add(this.reflectionCamera)
+    // Dimpled white ball: the dimples turn with it, so every roll reads at a glance
+    this.sphere = new THREE.Mesh(createDimpledBallGeometry(BALL_RADIUS), createDimpledBallMaterial(this.envMap))
     this.ballRig.position.set(0, SPHERE_Y + DROP_HEIGHT, 0)
     this.ballRig.add(this.sphere)
     this.platform.add(this.ballRig)
@@ -473,12 +506,15 @@ export class SceneManager {
     this.sphere.quaternion.identity()
     this.sphere.scale.setScalar(1)
     this.sphere.visible = true
+    // A ball that went over the edge was handed to world space: take it back
+    if (this.ballRig.parent !== this.platform) this.platform.add(this.ballRig)
+    this.ballRig.quaternion.identity()
+    this.fallStarted = false
     this.coinViews.clear()
     this.hazardViews.clear()
     this.rocketViews.clear()
     this.syncDeck()
     for (const id of [...this.meteors.keys()]) this.removeMeteor(id)
-    for (const id of [...this.icePatches.keys()]) this.removeIce(id)
   }
 
   // ── frame loop ───────────────────────────────────────────────────────
@@ -509,27 +545,7 @@ export class SceneManager {
       for (const e of events) this.handleEvent(e)
     }
 
-    // Visual-only jolt after impacts: a damped wobble on top of the real tilt
-    this.joltTime += dt
-    const jolt = this.joltAmp * Math.exp(-this.joltTime * 5) * Math.cos(this.joltTime * 28)
-    this.platform.rotation.z = roll + jolt * this.joltDirX
-    this.platform.rotation.x = pitch + jolt * this.joltDirZ
-
-    this.syncDeck()
-    this.syncBall(dt, elapsed)
-    this.rocketViews.sync(game, elapsed, dt, (x, y, z, vx, vy, vz, color, life) =>
-      this.particles.emit(x, y, z, vx, vy, vz, color, life))
-    this.coinViews.sync(game.coinList, elapsed, dt, game.phase === 'playing')
-    this.hazardViews.sync(game, elapsed, (x, y, z) =>
-      this.particles.emit(x, y, z, (Math.random() - 0.5) * 0.6, 0.8 + Math.random(), (Math.random() - 0.5) * 0.6, SPARK, 0.35))
-    this.tickCoins(dt)
-    this.syncMeteors(dt)
-    this.syncIce()
-    this.syncChunks(dt)
-    this.syncWind()
-
-    this.particles.update(dt)
-    this.trail.update(elapsed)
+    this.syncFrame(dt, elapsed, roll, pitch)
 
     // Camera shake
     this.shake = Math.max(0, this.shake - dt * 2.2)
@@ -555,8 +571,8 @@ export class SceneManager {
     u.uDanger.value = game.phase === 'playing' ? this.edgeDanger() : 0
 
     this.syncBackdrop(dt, elapsed)
-    this.updateReflection()
     this.renderer.render(this.scene, this.camera)
+    this.pinPrograms()
 
     if (this.onFrame) {
       const hud = this.hud
@@ -574,30 +590,101 @@ export class SceneManager {
     }
   }
 
+  /** Move the board, ball and every effect to the game's current state. */
+  private syncFrame(dt: number, elapsed: number, roll: number, pitch: number): void {
+    const game = this.game
+    // Visual-only jolt after impacts: a damped wobble on top of the real tilt
+    this.joltTime += dt
+    const jolt = this.joltAmp * Math.exp(-this.joltTime * 5) * Math.cos(this.joltTime * 28)
+    this.platform.rotation.z = roll + jolt * this.joltDirX
+    this.platform.rotation.x = pitch + jolt * this.joltDirZ
+
+    this.syncDeck()
+    this.syncBall(dt, elapsed)
+    this.rocketViews.sync(game, elapsed, dt, (x, y, z, vx, vy, vz, color, life) =>
+      this.particles.emit(x, y, z, vx, vy, vz, color, life))
+    this.coinViews.sync(game.coinList, elapsed, dt, game.phase === 'playing')
+    this.hazardViews.sync(game, elapsed, (x, y, z) =>
+      this.particles.emit(x, y, z, (Math.random() - 0.5) * 0.6, 0.8 + Math.random(), (Math.random() - 0.5) * 0.6, SPARK, 0.35))
+    this.tickCoins(dt)
+    this.syncMeteors(dt)
+    this.syncChunks(dt)
+    this.syncWind()
+
+    this.particles.update(dt)
+    this.trail.update(elapsed)
+  }
+
   /**
-   * Re-render the ball's surroundings into its cube map every other frame. The
-   * studio light rig stands in for the room behind the deck.
+   * Draw a busy late round once, hidden, before the first real frame, so every
+   * shader the game can need is compiled at load instead of mid-round. The
+   * round is then thrown away.
    */
-  private updateReflection(): void {
-    if (this.reflectionFrame++ % 2 !== 0) return
-    this.sphere.getWorldPosition(this.reflectionCamera.position)
-    const scene = this.scene
-    const fog = scene.fog
-    const sphereVisible = this.sphere.visible
-    this.sphere.visible = false
-    this.overlay.mesh.visible = false
-    scene.background = this.envMap
-    scene.backgroundIntensity = 1
-    scene.fog = null
-    try {
-      this.reflectionCamera.update(this.renderer, scene)
-    } finally {
-      // Always put the scene back, or every later frame renders without fog
-      scene.background = null
-      scene.fog = fog
-      this.overlay.mesh.visible = true
-      this.sphere.visible = sphereVisible
+  private warmUp(): void {
+    const game = this.game
+    const dt = 1 / 60
+    const seen = new Set<string>()
+    let fresh = false
+    const see = (token: string): void => {
+      if (seen.has(token)) return
+      seen.add(token)
+      fresh = true
     }
+    for (let i = 0; i < WARMUP_STEPS; i++) {
+      if (game.phase === 'playing' && game.roundTime < WARMUP_ROUND_TIME) game.roundTime = WARMUP_ROUND_TIME
+      this.bot.update(game, dt)
+      game.step(dt, this.bot.roll, this.bot.pitch, 1)
+      for (const e of game.drainEvents()) this.handleEvent(e)
+      // Draw only when something not drawn before is on screen: that is when a
+      // new shader is needed. Each draw costs a full frame, compiling is cheap.
+      see(`phase:${game.phase}:${game.phase === 'recovering' ? game.deathCause : ''}`)
+      for (const m of game.meteors) see(`meteor:${m.state}`)
+      for (const r of game.rockets) see(`rocket:${r.state}`)
+      for (const c of game.coinList) see(`coin:${c.bonus}:${c.state}`)
+      if (game.pits.length) see('pit')
+      if (game.holes.length) see('hole')
+      if (game.sweeper) see(`sweeper:${game.sweeper.state}`)
+      if (game.gust) see(`gust:${game.gust.state}`)
+      if (this.chunks.length) see('debris')
+      if (fresh) {
+        // Bring the views up to date only now: syncing every step is what costs
+        fresh = false
+        this.warmDraws++
+        this.syncFrame(dt, i * dt, this.bot.roll, this.bot.pitch)
+        this.renderer.render(this.scene, this.camera)
+        this.pinPrograms()
+      }
+    }
+    game.reset()
+    game.drainEvents()
+    this.resetVisuals()
+    this.particles.clear()
+    for (const ch of this.chunks) this.platform.remove(ch.mesh)
+    this.chunks = []
+    this.shake = 0
+    this.flash = 0
+    this.joltAmp = 0
+    this.fovKick = 0
+    this.camera.fov = BASE_FOV
+    this.camera.updateProjectionMatrix()
+    this.backdrop.copy(BACKDROP[0])
+    this.platform.rotation.set(0, 0, 0)
+  }
+
+  /**
+   * Keep every compiled shader for the session. three.js deletes a program when
+   * the last material using it is freed, so each new meteor or coin would
+   * compile it again (60-150 ms on D3D11). The set is small and fixed.
+   */
+  private pinPrograms(): void {
+    const programs = this.renderer.info.programs
+    if (!programs || programs.length === this.programCount) return
+    for (const p of programs) {
+      if (this.pinnedPrograms.has(p)) continue
+      this.pinnedPrograms.add(p)
+      ;(p as unknown as { usedTimes: number }).usedTimes++
+    }
+    this.programCount = programs.length
   }
 
   private confetti(x: number, y: number, z: number, count: number, speed: number): void {
@@ -653,7 +740,7 @@ export class SceneManager {
     this.perfTimer += rawDt
     if (this.perfTimer < 2) return
     this.perfTimer = 0
-    if (this.frameEma > 1 / 45 && this.pixelRatio > MIN_PIXEL_RATIO) {
+    if (this.frameEma > SLOW_FRAME && this.pixelRatio > MIN_PIXEL_RATIO) {
       this.pixelRatio = Math.max(MIN_PIXEL_RATIO, this.pixelRatio - 0.2)
       this.renderer.setPixelRatio(this.pixelRatio)
       this.handleResize()
@@ -751,12 +838,7 @@ export class SceneManager {
         this.particles.burst(e.x, DECK_TOP + 0.05, e.z, 40, 1.6 * k, DUST, 1.2, 0.5)
         this.particles.burst(e.x, DECK_TOP + 0.1, e.z, 40, 2.2 * k, FIRE, 0.6, 0.3)
         this.rocketViews.shockwave(e.x, e.z, 1.5, BLAST_RING)
-        if (e.pit) {
-          // Punched straight through: the broken plate drops with it
-          this.sfx.plateBreak()
-          this.spawnSinkDebris(e.x, e.z, PIT_RADIUS)
-          this.particles.burst(e.x, DECK_TOP - 0.1, e.z, 40, 1.4, FIRE, 0.6, 1)
-        }
+        if (e.pit) this.punchThrough(e.id, e.x, e.z, k)
         this.shake = Math.max(this.shake, 0.55 * Math.min(1.4, k))
         this.flash = Math.max(this.flash, 0.2)
         // Tip the board toward the impact point
@@ -788,9 +870,6 @@ export class SceneManager {
         this.jolt(e.x, e.z, 0.05)
         break
       }
-      case 'ice':
-        this.addIce(e.id, e.x, e.z, e.r)
-        break
     }
     this.onEvent?.(e, this.roundMode)
   }
@@ -821,10 +900,6 @@ export class SceneManager {
         this.shadowBlob.scale.setScalar(BALL_RADIUS * 1.5)
         this.rollSphere(this.sphere, this.sphereQuat, x - prevX, z - prevZ, BALL_RADIUS)
         this.trail.sample(x, z, elapsed)
-        // Ice under the ball throws up a little frost
-        if (Math.hypot(game.ball.vx, game.ball.vz) > 1.2 && this.onIce(x, z) && Math.random() < 0.5) {
-          this.particles.emit(x, DECK_TOP + 0.02, z, (Math.random() - 0.5) * 0.4, 0.3, (Math.random() - 0.5) * 0.4, ICE_DUST, 0.4)
-        }
         break
       }
 
@@ -861,17 +936,59 @@ export class SceneManager {
           this.shadowBlob.scale.setScalar(BALL_RADIUS * 1.5 * Math.max(0.001, 1 - k))
           break
         }
-        // Ball flies off the edge and falls downward
-        this.ballRig.position.set(
-          x + game.fallVx * t * 1.4,
-          SPHERE_Y - FALL_GRAVITY * t * t,
-          z + game.fallVz * t * 1.4
-        )
-        this.rollSphere(this.sphere, this.sphereQuat, game.fallVx * dt * 1.4, game.fallVz * dt * 1.4, BALL_RADIUS)
-        this.shadowBlob.visible = false
+        this.syncEdgeFall(dt, elapsed)
         break
       }
     }
+  }
+
+  /**
+   * The ball rolls on to the edge under the board's tilt, tips over it and
+   * falls freely, keeping its speed and spin, under the gravity that rolls it.
+   */
+  private syncEdgeFall(dt: number, elapsed: number): void {
+    const game = this.game
+    const f = this.fall
+    const b = game.bounds
+    const slab = this.slab
+    slab.minX = b.minX
+    slab.maxX = b.maxX
+    slab.minZ = b.minZ
+    slab.maxZ = b.maxZ
+    if (!this.fallStarted) {
+      this.fallStarted = true
+      f.start(game.ball.x, game.ball.z, game.ball.vx, game.ball.vz, slab)
+    }
+    // Same time scale and gravity as the rolling, so the fall matches the play
+    const simDt = dt * this.rollingSpeed
+    const gravity = TILT_ACCEL * game.params.gravityScale / game.tuning.weight
+
+    if (f.attached) {
+      this.invQuat.copy(this.platform.quaternion).invert()
+      this.fallGravity.set(0, -gravity, 0).applyQuaternion(this.invQuat)
+      if (f.stepAttached(simDt, this.fallGravity, game.tuning.friction, slab)) {
+        // Airborne: from now on the board's tilt no longer carries it
+        f.detach(this.platform)
+        this.sphereQuat.premultiply(this.platform.quaternion)
+        this.scene.add(this.ballRig)
+        this.ballRig.quaternion.identity()
+      }
+    } else {
+      f.stepFree(simDt, gravity)
+    }
+
+    this.ballRig.position.copy(f.pos)
+    spinQuaternion(this.sphereQuat, f.spin, simDt, this.tmpAxis, this.tmpQuat)
+    this.sphere.quaternion.copy(this.sphereQuat)
+    this.sphere.visible = f.attached || f.pos.y > FALL_HIDE_Y
+
+    const onPlate = f.attached && f.overPlate
+    this.shadowBlob.visible = onPlate && f.shadow > 0.02
+    if (this.shadowBlob.visible) {
+      this.shadowBlob.position.set(f.pos.x, DECK_TOP + 0.001, f.pos.z)
+      this.shadowBlob.scale.setScalar(BALL_RADIUS * 1.5 * f.shadow)
+    }
+    if (onPlate) this.trail.sample(f.pos.x, f.pos.z, elapsed)
   }
 
   /** Accumulate true rolling rotation from the distance travelled. */
@@ -882,10 +999,6 @@ export class SceneManager {
     this.tmpQuat.setFromAxisAngle(this.tmpAxis, -distance / radius)
     quat.premultiply(this.tmpQuat)
     mesh.quaternion.copy(quat)
-  }
-
-  private onIce(x: number, z: number): boolean {
-    return this.game.ice.some((p) => Math.hypot(x - p.x, z - p.z) < p.r)
   }
 
   private addMeteor(id: number): void {
@@ -912,7 +1025,7 @@ export class SceneManager {
     this.platform.add(mesh, shadow, ring, disc, glow)
     this.meteors.set(id, {
       mesh, material, shadow, ring, disc, glow, glowMat, warnMaterial, quat: new THREE.Quaternion().setFromEuler(mesh.rotation),
-      lastX: 0, lastZ: 0
+      lastX: 0, lastZ: 0, punch: null
     })
   }
 
@@ -1007,9 +1120,13 @@ export class SceneManager {
         }
 
         case 'falling':
+          v.shadow.visible = false
+          if (v.punch) {
+            this.syncPunch(v, m.t, dt)
+            break
+          }
           v.mesh.position.set(x, METEOR_Y - FALL_GRAVITY * m.t * m.t, z)
           this.rollSphere(v.mesh, v.quat, x - v.lastX, z - v.lastZ, METEOR_RADIUS)
-          v.shadow.visible = false
           v.lastX = x
           v.lastZ = z
           break
@@ -1023,60 +1140,22 @@ export class SceneManager {
     }
   }
 
-  private addIce(id: number, x: number, z: number, r: number): void {
-    const material = new THREE.MeshBasicMaterial({
-      color: new THREE.Color(0.35, 0.65, 0.9), transparent: true, opacity: 0, depthWrite: false,
-      blending: THREE.AdditiveBlending
-    })
-    const mesh = new THREE.Mesh(this.discGeo, material)
-    mesh.rotation.x = -Math.PI / 2
-    mesh.position.set(x, DECK_TOP + 0.0015, z)
-    mesh.scale.setScalar(r)
-    const rim = new THREE.Mesh(this.ringGeo, material)
-    rim.position.z = 0.0005
-    mesh.add(rim)
-    this.platform.add(mesh)
-    this.icePatches.set(id, { mesh, material })
-  }
-
-  private removeIce(id: number): void {
-    const v = this.icePatches.get(id)
-    if (!v) return
-    this.platform.remove(v.mesh)
-    v.material.dispose()
-    this.icePatches.delete(id)
-  }
-
-  private syncIce(): void {
-    for (const p of this.game.ice) {
-      const v = this.icePatches.get(p.id)
-      if (!v) continue
-      const fade = Math.min(1, p.age / ICE_FADE, (ICE_LIFE - p.age) / ICE_FADE)
-      v.material.opacity = 0.35 * Math.max(0, fade)
-    }
-    if (this.game.ice.length !== this.icePatches.size) {
-      for (const id of [...this.icePatches.keys()]) {
-        if (!this.game.ice.some((p) => p.id === id)) this.removeIce(id)
-      }
-    }
-  }
-
   /** Broken bits of plate tumbling away. */
   private syncChunks(dt: number): void {
     if (this.chunks.length === 0) return
     for (const ch of this.chunks) {
       ch.age += dt
-      ch.vy -= FALL_GRAVITY * dt
+      ch.vy -= ch.gravity * dt
       ch.mesh.position.x += ch.vx * dt
       ch.mesh.position.y += ch.vy * dt
       ch.mesh.position.z += ch.vz * dt
       ch.mesh.rotation.x += ch.spinX * dt
       ch.mesh.rotation.z += ch.spinZ * dt
     }
-    const dead = this.chunks.filter((ch) => ch.age > 1.6)
+    const dead = this.chunks.filter((ch) => ch.age > CHUNK_LIFE)
     if (dead.length) {
       for (const ch of dead) this.platform.remove(ch.mesh)
-      this.chunks = this.chunks.filter((ch) => ch.age <= 1.6)
+      this.chunks = this.chunks.filter((ch) => ch.age <= CHUNK_LIFE)
     }
   }
 
@@ -1106,7 +1185,8 @@ export class SceneManager {
           vz: oz * (0.5 + Math.random() * 0.8) + (Math.random() - 0.5) * 0.3,
           spinX: (Math.random() - 0.5) * 7,
           spinZ: (Math.random() - 0.5) * 7,
-          age: 0
+          age: 0,
+          gravity: FALL_GRAVITY
         })
         this.particles.burst(mesh.position.x, DECK_TOP, mesh.position.z, 4, 0.8, DUST, 0.7, 0.3)
       }
@@ -1114,25 +1194,115 @@ export class SceneManager {
   }
 
   /** The broken disc of plate drops through the new hole in pieces. */
-  private spawnSinkDebris(x: number, z: number, r: number): void {
-    for (let i = 0; i < 7; i++) {
-      const a = (i / 7) * Math.PI * 2 + Math.random() * 0.4
-      const d = r * (0.25 + 0.5 * Math.random())
+  /**
+   * A meteor breaks through the plate: a white-hot flash, the broken piece of
+   * plate and shards of rock blasted down along its line, fire spraying out
+   * underneath, and the rock itself carrying on below with what speed it kept.
+   */
+  private punchThrough(id: number, x: number, z: number, k: number): void {
+    this.sfx.plateBreak()
+    const v = this.meteors.get(id)
+    // Direction of travel: down the slant it came in on
+    const dx = -METEOR_SLANT.x
+    const dz = -METEOR_SLANT.z
+    if (v) {
+      const speed = METEOR_HIT_SPEED * PUNCH_KEEP
+      v.punch = {
+        x, y: METEOR_Y, z,
+        vx: dx * speed, vy: -METEOR_SLANT.y * speed, vz: dz * speed,
+        hx: x, hz: z
+      }
+    }
+    this.rocketViews.shockwave(x, z, 0.9, WHITE_HOT, 0.22)
+
+    // The broken disc of plate, in pieces, driven down and along
+    for (let i = 0; i < 9; i++) {
+      const a = (i / 9) * Math.PI * 2 + Math.random() * 0.4
+      const d = PIT_RADIUS * (0.3 + 0.5 * Math.random())
       const mesh = new THREE.Mesh(this.unitBox, this.chunkMat)
-      const size = r * (0.45 + 0.3 * Math.random())
-      mesh.scale.set(size, PLATFORM_H, size * (0.6 + 0.5 * Math.random()))
+      const size = PIT_RADIUS * (0.3 + 0.3 * Math.random())
+      mesh.scale.set(size, PLATFORM_H, size * (0.5 + 0.6 * Math.random()))
       mesh.position.set(x + Math.cos(a) * d, 0, z + Math.sin(a) * d)
-      mesh.rotation.y = Math.random() * Math.PI
+      mesh.rotation.set((Math.random() - 0.5) * 0.8, Math.random() * Math.PI, (Math.random() - 0.5) * 0.8)
+      this.platform.add(mesh)
+      const out = 0.8 + Math.random() * 1.4
+      this.chunks.push({
+        mesh,
+        vx: dx * 2.5 * k + Math.cos(a) * out,
+        vy: -3 - Math.random() * 3 * k,
+        vz: dz * 2.5 * k + Math.sin(a) * out,
+        spinX: (Math.random() - 0.5) * 22,
+        spinZ: (Math.random() - 0.5) * 22,
+        age: 0,
+        gravity: PUNCH_GRAVITY * 0.6
+      })
+    }
+    // Rock it sheds squeezing through the hole, still glowing
+    for (let i = 0; i < 6; i++) {
+      const a = Math.random() * Math.PI * 2
+      const mesh = new THREE.Mesh(this.meteorGeo, this.meteorMat)
+      mesh.scale.setScalar(0.12 + Math.random() * 0.12)
+      mesh.position.set(x + Math.cos(a) * PIT_RADIUS * 0.8, DECK_TOP + 0.05, z + Math.sin(a) * PIT_RADIUS * 0.8)
       this.platform.add(mesh)
       this.chunks.push({
         mesh,
-        vx: Math.cos(a) * 0.3,
-        vy: -0.5 - Math.random(),
-        vz: Math.sin(a) * 0.3,
-        spinX: (Math.random() - 0.5) * 8,
-        spinZ: (Math.random() - 0.5) * 8,
-        age: 0
+        vx: Math.cos(a) * (1.5 + Math.random() * 2),
+        vy: 1.2 + Math.random() * 2.2,
+        vz: Math.sin(a) * (1.5 + Math.random() * 2),
+        spinX: (Math.random() - 0.5) * 20,
+        spinZ: (Math.random() - 0.5) * 20,
+        age: 0,
+        gravity: FALL_GRAVITY
       })
+    }
+    // Fire and sparks spray out under the plate, along its line
+    for (let i = 0; i < 60; i++) {
+      const a = Math.random() * Math.PI * 2
+      const s = 0.6 + Math.random() * 2.2
+      this.particles.emit(
+        x, DECK_TOP - 0.06, z,
+        dx * 3 + Math.cos(a) * s, -2 - Math.random() * 4, dz * 3 + Math.sin(a) * s,
+        i % 3 === 0 ? WHITE_HOT : i % 3 === 1 ? FIRE : SPARK, 0.4 + Math.random() * 0.5, 4
+      )
+    }
+    // A ring of hot dust kicked up around the break
+    this.particles.burst(x, DECK_TOP + 0.03, z, 30, 1.8 * k, FIRE, 0.45, 0.6)
+  }
+
+  /** The meteor under the plate: flies on down its line, tumbling, trailing fire; the hole smokes. */
+  private syncPunch(v: MeteorView, t: number, dt: number): void {
+    const p = v.punch!
+    p.vy -= PUNCH_GRAVITY * dt
+    p.x += p.vx * dt
+    p.y += p.vy * dt
+    p.z += p.vz * dt
+    v.mesh.visible = true
+    v.mesh.position.set(p.x, p.y, p.z)
+    v.mesh.scale.setScalar(1 - (1 - PUNCH_SCALE) * Math.min(1, t / PUNCH_SQUEEZE))
+    v.mesh.rotation.x += dt * 14
+    v.mesh.rotation.z += dt * 9
+    v.material.emissiveIntensity = 0.5 + 2.4 * Math.exp(-t * 1.5)
+    v.glowMat.opacity = 0.9 * Math.exp(-t * 1.8)
+    v.glow.visible = v.glowMat.opacity > 0.02
+    v.glow.position.copy(v.mesh.position)
+    v.glow.scale.setScalar(METEOR_RADIUS * (4 + Math.random()))
+    if (t < 1.2) {
+      for (let i = 0; i < 2; i++) {
+        this.particles.emit(
+          p.x + (Math.random() - 0.5) * 0.2, p.y + (Math.random() - 0.5) * 0.2, p.z + (Math.random() - 0.5) * 0.2,
+          -p.vx * 0.1 + (Math.random() - 0.5), -p.vy * 0.1, -p.vz * 0.1 + (Math.random() - 0.5),
+          i === 0 ? FIRE : SPARK, 0.3 + Math.random() * 0.2
+        )
+      }
+    }
+    // The hole smokes and drops embers for a while
+    if (t < 1.8 && Math.random() < 0.45) {
+      this.particles.emit(p.hx + (Math.random() - 0.5) * 0.3, DECK_TOP + 0.03, p.hz + (Math.random() - 0.5) * 0.3,
+        (Math.random() - 0.5) * 0.2, 0.5 + Math.random() * 0.4, (Math.random() - 0.5) * 0.2, SMOKE, 1.2)
+    }
+    if (t < 1.2 && Math.random() < 0.35) {
+      this.particles.emit(p.hx + (Math.random() - 0.5) * 0.4, DECK_TOP - 0.05, p.hz + (Math.random() - 0.5) * 0.4,
+        0, -0.5, 0, SPARK, 0.8, 5)
     }
   }
 
@@ -1152,7 +1322,8 @@ export class SceneManager {
         vz: Math.sin(a) * (1 + Math.random() * 1.5),
         spinX: (Math.random() - 0.5) * 18,
         spinZ: (Math.random() - 0.5) * 18,
-        age: 0
+        age: 0,
+        gravity: FALL_GRAVITY
       })
     }
   }
@@ -1179,7 +1350,7 @@ export class SceneManager {
     // Streaks enter from the upwind edge: faint while warning, dense while blowing
     const count = g.state === 'warn' ? 1 : 6
     const speed = g.state === 'warn' ? 3.5 : 9
-    const color = g.state === 'warn' ? WIND : ICE_DUST
+    const color = g.state === 'warn' ? WIND : WIND_STREAK
     for (let n = 0; n < count; n++) {
       const side = (Math.random() - 0.5) * PLATFORM_HALF * 1.9
       const x = -g.dirX * PLATFORM_HALF * 1.1 - g.dirZ * side

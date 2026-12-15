@@ -332,8 +332,6 @@ export default function App() {
   return (
     <div className="app-root">
       <TopBar
-        rollRef={rollRef}
-        pitchRef={pitchRef}
         connected={connected}
         rollingSpeed={rollingSpeed}
         muted={muted}
@@ -430,6 +428,20 @@ export default function App() {
         </div>
       )}
 
+      <div className="hud-left">
+      {/* Board tilt from the sensor, large enough to read across the room.
+          Filled in directly by the frame loop to avoid re-rendering every frame. */}
+      <div className="tilt-readout">
+        <div className="tilt-axis" title="Roll: tilt left and right">
+          <span className="tilt-label">Roll</span>
+          <span className="tilt-value" ref={rollRef}>+0.0°</span>
+        </div>
+        <div className="tilt-axis" title="Pitch: tilt forward and back">
+          <span className="tilt-label">Pitch</span>
+          <span className="tilt-value" ref={pitchRef}>+0.0°</span>
+        </div>
+      </div>
+
       {/* Coin leaderboard, always shown top left; empty slots until runs fill them */}
       <div className="leaderboard">
         {Array.from({ length: MAX_SCORES }, (_, i) => {
@@ -455,6 +467,7 @@ export default function App() {
             </div>
           )
         })}
+      </div>
       </div>
 
       <div ref={statusRef} className="status-line" />

@@ -230,7 +230,8 @@ export class CoinViews {
     this.object.remove(v.group)
     for (const m of v.coin.material as THREE.Material[]) m.dispose()
     v.glowMat.dispose()
-    v.ringMat.dispose()
+    // Not disposed on purpose: freeing the last ring makes three.js forget the shader
+    // source, and the next coin compiles a fresh program mid-round (a visible hitch)
     this.views.delete(id)
   }
 

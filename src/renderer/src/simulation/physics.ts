@@ -40,7 +40,7 @@ export interface PhysicsState {
   accumulator: number
 }
 
-/** Local surface response, e.g. an ice patch. */
+/** Local surface response: a patch that pushes and slows the ball differently. */
 export interface Surface {
   accelScale: number
   friction: number

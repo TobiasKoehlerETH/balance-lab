@@ -1,66 +1,85 @@
 import * as THREE from 'three'
 
+/** How many dimples cover the ball (a golf ball has about 330) */
+const DIMPLES = 332
+/** Dimple depth as a share of the radius; deeper than real so they read at game size */
+const DIMPLE_DEPTH = 0.022
+/** Grid of the ball mesh: fine enough for several vertices across each dimple */
+const BALL_SEGMENTS = 256
+const BALL_RINGS = 160
+
 /**
- * Roughness for a polished steel bearing: mirror-smooth overall, with faint
- * swirl marks from polishing, a few hairline scratches and a smudge or two.
- * The marks turn with the ball while the reflections stay put, which is what
- * reads as rolling on a chrome surface.
+ * A golf-style ball with real dimples in the surface. Dimple centres are
+ * spread evenly over the sphere (a Fibonacci lattice) and every vertex near
+ * one is pushed in to a shallow round cup. Shaded from the geometry itself,
+ * the dimples catch the light as the ball turns, with no seams or pinched
+ * poles a texture would have.
  */
-function paintSteelRoughness(): THREE.CanvasTexture {
-  const w = 512
-  const h = 256
-  const canvas = document.createElement('canvas')
-  canvas.width = w
-  canvas.height = h
-  const ctx = canvas.getContext('2d')!
-  // Roughness = 1 × texel, so 255 is fully rough. Base ≈ 0.05.
-  ctx.fillStyle = 'rgb(13,13,13)'
-  ctx.fillRect(0, 0, w, h)
-
-  // Polishing swirls: long faint arcs
-  ctx.lineWidth = 1
-  for (let i = 0; i < 120; i++) {
-    const v = 18 + Math.random() * 14
-    ctx.strokeStyle = `rgba(${v},${v},${v},0.6)`
-    ctx.beginPath()
-    const cx = Math.random() * w
-    const cy = Math.random() * h
-    const r = 20 + Math.random() * 120
-    const a = Math.random() * Math.PI * 2
-    ctx.arc(cx, cy, r, a, a + 0.4 + Math.random() * 0.8)
-    ctx.stroke()
+export function createDimpledBallGeometry(radius: number): THREE.BufferGeometry {
+  const centres: THREE.Vector3[] = []
+  const golden = Math.PI * (3 - Math.sqrt(5))
+  for (let i = 0; i < DIMPLES; i++) {
+    const y = 1 - ((i + 0.5) / DIMPLES) * 2
+    const r = Math.sqrt(1 - y * y)
+    const a = i * golden
+    centres.push(new THREE.Vector3(Math.cos(a) * r, y, Math.sin(a) * r))
   }
+  // Cup radius from the spacing: each dimple owns 4π/N of the sphere
+  const spacing = Math.sqrt((4 * Math.PI) / DIMPLES)
+  const cup = spacing * 0.46
+  const cosCup = Math.cos(cup)
 
-  // Smudges where it has been handled
-  for (let i = 0; i < 5; i++) {
-    const x = Math.random() * w
-    const y = h * (0.2 + Math.random() * 0.6)
-    const r = 14 + Math.random() * 22
-    const g = ctx.createRadialGradient(x, y, 0, x, y, r)
-    g.addColorStop(0, 'rgba(70,70,70,0.55)')
-    g.addColorStop(1, 'rgba(70,70,70,0)')
-    ctx.fillStyle = g
-    ctx.fillRect(x - r, y - r, r * 2, r * 2)
+  // An indexed sphere grid shares its vertices, so smooth normals come for free
+  const geo = new THREE.SphereGeometry(1, BALL_SEGMENTS, BALL_RINGS)
+  const pos = geo.attributes.position as THREE.BufferAttribute
+  const v = new THREE.Vector3()
+  for (let i = 0; i < pos.count; i++) {
+    v.fromBufferAttribute(pos, i).normalize()
+    let best = -1
+    for (let k = 0; k < centres.length; k++) {
+      const c = centres[k]
+      const d = v.x * c.x + v.y * c.y + v.z * c.z
+      if (d > best) best = d
+    }
+    let depth = 0
+    if (best > cosCup) {
+      const t = Math.acos(Math.min(1, best)) / cup
+      depth = DIMPLE_DEPTH * (1 - t * t)
+    }
+    v.multiplyScalar(radius * (1 - depth))
+    pos.setXYZ(i, v.x, v.y, v.z)
   }
-
-  // Hairline scratches
-  for (let i = 0; i < 70; i++) {
-    const v = 60 + Math.random() * 70
-    ctx.strokeStyle = `rgba(${v},${v},${v},0.8)`
-    ctx.lineWidth = 0.5 + Math.random() * 0.6
-    const x = Math.random() * w
-    const y = Math.random() * h
-    const a = Math.random() * Math.PI
-    const l = 4 + Math.random() * 24
-    ctx.beginPath()
-    ctx.moveTo(x, y)
-    ctx.lineTo(x + Math.cos(a) * l, y + Math.sin(a) * l)
-    ctx.stroke()
+  geo.computeVertexNormals()
+  // The grid repeats a vertex on the seam and at each pole: give the copies one normal
+  const nrm = geo.attributes.normal as THREE.BufferAttribute
+  const row = BALL_SEGMENTS + 1
+  const n = new THREE.Vector3()
+  const m = new THREE.Vector3()
+  for (let r = 0; r <= BALL_RINGS; r++) {
+    const a = r * row
+    const b = a + BALL_SEGMENTS
+    n.fromBufferAttribute(nrm, a).add(m.fromBufferAttribute(nrm, b)).normalize()
+    nrm.setXYZ(a, n.x, n.y, n.z)
+    nrm.setXYZ(b, n.x, n.y, n.z)
   }
+  for (const r of [0, BALL_RINGS]) {
+    const y = r === 0 ? 1 : -1
+    for (let i = 0; i < row; i++) nrm.setXYZ(r * row + i, 0, y, 0)
+  }
+  return geo
+}
 
-  const t = new THREE.CanvasTexture(canvas)
-  t.anisotropy = 4
-  return t
+/** Glossy white coating over the dimples: soft studio reflections, a sharp clear-coat highlight. */
+export function createDimpledBallMaterial(envMap: THREE.Texture): THREE.MeshPhysicalMaterial {
+  return new THREE.MeshPhysicalMaterial({
+    color: new THREE.Color(0.74, 0.74, 0.72),
+    metalness: 0,
+    roughness: 0.42,
+    envMap,
+    envMapIntensity: 0.75,
+    clearcoat: 0.6,
+    clearcoatRoughness: 0.12
+  })
 }
 
 /**
@@ -120,21 +139,6 @@ export function createEnvironment(renderer: THREE.WebGLRenderer): THREE.Texture 
   })
   pmrem.dispose()
   return env
-}
-
-/** Polished chrome-steel ball. Pass a live reflection probe as the envMap. */
-export function createBallMaterial(envMap: THREE.Texture): THREE.MeshPhysicalMaterial {
-  return new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color(0.86, 0.87, 0.89),
-    metalness: 1,
-    roughness: 1,
-    roughnessMap: paintSteelRoughness(),
-    envMap,
-    envMapIntensity: 1.15,
-    // A thin coat adds the second, sharper highlight real bearings have
-    clearcoat: 0.35,
-    clearcoatRoughness: 0.02
-  })
 }
 
 /** Rock texture (speckled basalt) and its lava-crack glow map, painted once. */

@@ -3,9 +3,6 @@ import Slider from './Slider'
 import { SOUND_ENABLED } from '../simulation/audio'
 
 interface Props {
-  /** Filled in directly by the frame loop to avoid re-rendering the bar every frame */
-  rollRef: React.RefObject<HTMLSpanElement>
-  pitchRef: React.RefObject<HTMLSpanElement>
   connected: boolean
   rollingSpeed: number
   muted: boolean
@@ -70,21 +67,10 @@ function SoundIcon({ muted }: { muted: boolean }) {
   )
 }
 
-export default function TopBar({ rollRef, pitchRef, connected, rollingSpeed, muted, onRollingSpeedChange, onToggleMute, onTare, onConnect, onMinimize, onMaximize, onClose }: Props) {
+export default function TopBar({ connected, rollingSpeed, muted, onRollingSpeedChange, onToggleMute, onTare, onConnect, onMinimize, onMaximize, onClose }: Props) {
   return (
     <div className="top-bar">
       {/* Left cluster: status + controls */}
-      <span className="angle-value" title="Roll">
-        <span className="angle-label">R</span>
-        <span ref={rollRef}>+0.0°</span>
-      </span>
-      <span className="angle-value" title="Pitch">
-        <span className="angle-label">P</span>
-        <span ref={pitchRef}>+0.0°</span>
-      </span>
-
-      <div className="top-bar-divider" />
-
       <div className="signal-icon" title={connected ? 'Connected' : 'Disconnected'}>
         <SignalIcon connected={connected} />
       </div>

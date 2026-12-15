@@ -151,7 +151,8 @@ export class HazardViews {
     const v = this.holes.get(id)
     if (!v) return
     this.object.remove(v.mesh)
-    v.material.dispose()
+    // Not disposed on purpose: freeing the last hole makes three.js forget the shader
+    // source, and the next hole compiles a fresh program mid-round (a visible hitch)
     this.holes.delete(id)
   }
 
