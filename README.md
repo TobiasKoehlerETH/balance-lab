@@ -45,6 +45,21 @@ The package is trimmed for size: English locale only, maximum compression,
 `three` bundled by Vite instead of shipped in `node_modules`, and the WebGPU-only DirectX shader compiler removed after packing
 (`scripts/after-pack.cjs`; the game renders with WebGL).
 
+### Tauri build (experimental, ~3 MB)
+
+`src-tauri/` is a Tauri 2 shell for the same renderer. It uses the WebView2
+runtime that ships with Windows 10/11 instead of bundling Chromium, so the
+whole game is one small exe. Needs a Rust toolchain (MSVC target).
+
+```bash
+npm run dist:tauri      # -> src-tauri/target/release/balance-lab.exe
+npm run tauri:dev       # dev window with hot reload
+```
+
+The serial code is a Rust port of `src/main/serial.ts` (`src-tauri/src/serial.rs`),
+and `src/renderer/src/bridge/tauri.ts` provides the same `window.balanceLab`
+API the Electron preload does, so the game code is shared.
+
 ## How to play
 
 Collect as many coins as you can without losing the sphere. Tilt the board

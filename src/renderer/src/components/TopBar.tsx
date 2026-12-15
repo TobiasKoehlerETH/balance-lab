@@ -69,7 +69,8 @@ function SoundIcon({ muted }: { muted: boolean }) {
 
 export default function TopBar({ connected, rollingSpeed, muted, onRollingSpeedChange, onToggleMute, onTare, onConnect, onMinimize, onMaximize, onClose }: Props) {
   return (
-    <div className="top-bar">
+    // data-tauri-drag-region: Tauri's equivalent of -webkit-app-region: drag (bar background only)
+    <div className="top-bar" data-tauri-drag-region>
       {/* Left cluster: status + controls */}
       <div className="signal-icon" title={connected ? 'Connected' : 'Disconnected'}>
         <SignalIcon connected={connected} />
@@ -91,7 +92,7 @@ export default function TopBar({ connected, rollingSpeed, muted, onRollingSpeedC
         </button>
       )}
 
-      <div className="top-bar-spacer" />
+      <div className="top-bar-spacer" data-tauri-drag-region />
 
       <Slider
         id="rolling-speed"
