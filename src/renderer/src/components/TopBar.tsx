@@ -72,7 +72,8 @@ function SoundIcon({ muted }: { muted: boolean }) {
 
 export default function TopBar({ rollRef, pitchRef, connected, rollingSpeed, muted, onRollingSpeedChange, onToggleMute, onTare, onConnect, onMinimize, onMaximize, onClose }: Props) {
   return (
-    <div className="top-bar">
+    // data-tauri-drag-region: Tauri's equivalent of -webkit-app-region: drag (bar background only)
+    <div className="top-bar" data-tauri-drag-region>
       {/* Left cluster: status + controls */}
       <span className="angle-value" title="Roll">
         <span className="angle-label">R</span>
@@ -105,7 +106,7 @@ export default function TopBar({ rollRef, pitchRef, connected, rollingSpeed, mut
         </button>
       )}
 
-      <div className="top-bar-spacer" />
+      <div className="top-bar-spacer" data-tauri-drag-region />
 
       <Slider
         id="rolling-speed"

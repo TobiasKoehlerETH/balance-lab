@@ -1,0 +1,21 @@
+[package]
+name = "balance-lab"
+version = "1.0.0"
+description = "Balance Lab: sphere-on-platform balancing game"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serialport = { version = "4", default-features = false }
+
+# Small single-file release exe
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true
