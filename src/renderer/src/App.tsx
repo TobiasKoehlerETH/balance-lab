@@ -120,6 +120,8 @@ export default function App() {
   /** The finished run waiting for a name */
   const [pending, setPending] = useState<HighScore | null>(null)
   const [name, setName] = useState(loadName)
+  /** The reset button asks for a second click before clearing the leaderboard */
+  const [confirmReset, setConfirmReset] = useState(false)
   const idRef = useRef(0)
   const highScoresRef = useRef<HighScore[]>(highScores)
   const celebrateRef = useRef<(idx: number) => void>(() => {})
@@ -146,6 +148,22 @@ export default function App() {
   }
   const saveRunRef = useRef(saveRun)
   saveRunRef.current = saveRun
+
+  /** Empty the leaderboard, on screen and in storage. */
+  const resetScores = (): void => {
+    highScoresRef.current = []
+    setHighScores([])
+    saveScores([])
+    setNewScoreIndex(null)
+    setConfirmReset(false)
+  }
+
+  // An unconfirmed reset click times out
+  useEffect(() => {
+    if (!confirmReset) return
+    const t = setTimeout(() => setConfirmReset(false), 3000)
+    return () => clearTimeout(t)
+  }, [confirmReset])
 
   /** Save the pending run under the typed name and start the next round. */
   const submitName = (typed: string): void => {
@@ -468,6 +486,21 @@ export default function App() {
           )
         })}
       </div>
+
+      {highScores.length > 0 && (
+        <button
+          className={confirmReset ? 'leaderboard-reset leaderboard-reset--confirm' : 'leaderboard-reset'}
+          title="Clear the leaderboard"
+          onClick={(ev) => {
+            // Don't keep focus: Space or Enter would click it again
+            ev.currentTarget.blur()
+            if (confirmReset) resetScores()
+            else setConfirmReset(true)
+          }}
+        >
+          {confirmReset ? 'Click again to clear' : 'Reset scores'}
+        </button>
+      )}
       </div>
 
       <div ref={statusRef} className="status-line" />

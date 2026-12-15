@@ -315,7 +315,16 @@ export class SceneManager {
   }
 
   setSensorConnected(connected: boolean): void {
+    const wasConnected = this.input.sensorConnected
     this.input.sensorConnected = connected
+    // The sensor usually connects while the demo bot is already playing the
+    // first round. That round stays the bot's (no name, no leaderboard), so
+    // hand the player a fresh one, as a tilt key does.
+    if (connected && !wasConnected && this.roundMode === 'autopilot' && !this.paused) {
+      this.bot.reset()
+      this.game.reset()
+      this.resetVisuals()
+    }
   }
 
   setRollingSpeed(speed: number): void {
